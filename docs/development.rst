@@ -242,10 +242,14 @@ The preview refreshes the generated management-command reference first. Run
 when adding or removing a command. The recipe writes only
 ``docs/indieweb.management.commands.rst``.
 
-For validation without opening a browser, run Sphinx directly with warnings
-treated as errors::
+Sphinx builds the preview in a temporary directory with warnings treated
+as errors. A failed build prints its diagnostics and leaves the previous
+preview at ``docs/_build/html/index.html``. A successful build replaces
+the preview and opens the new index.
 
-    uv run sphinx-build -W -b html docs docs/_build/html
+For validation without opening a browser, build into a separate directory::
+
+    uv run sphinx-build -W -b html docs docs/_build/check
 
 Read the Docs installs both ``docs/requirements.txt`` and the project itself
 from ``.readthedocs.yml``. Installing the project keeps the hosted build's

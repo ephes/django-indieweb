@@ -65,13 +65,13 @@ clean: clean-build clean-pyc
 docs-api:
     #!/usr/bin/env sh
     set -eu
-    stubs=$(mktemp -d)
+    mkdir -p docs/_build
+    stubs=$(mktemp -d docs/_build/api.XXXXXX)
     trap 'rm -rf "$stubs"' EXIT
     uv run sphinx-apidoc --no-toc -o "$stubs" src/indieweb "**/migrations/*"
-    cp "$stubs/indieweb.management.commands.rst" docs/
+    mv "$stubs/indieweb.management.commands.rst" docs/
 
 # Generate Sphinx HTML documentation and open in browser
 docs: docs-api
-    rm -rf docs/_build/html
-    uv run sphinx-build -W -b html docs docs/_build/html
+    uv run python docs/build_preview.py
     uv run python -c "import webbrowser; from pathlib import Path; webbrowser.open(Path('docs/_build/html/index.html').absolute().as_uri())"

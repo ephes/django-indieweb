@@ -9,6 +9,8 @@ Unreleased
 * Refresh the management-command API reference with ``just docs-api`` or
   ``just docs``, including WebSub subscription inspection and delivery-attempt
   pruning.
+* Keep the last successful HTML preview available when ``just docs`` fails
+  and open the browser only after a successful build.
 * Preserve Webmention verification, child writes, and notification when a
   logging handler raises while reporting a source snapshot write failure. The
   diagnostic is now logged after the receive transaction commits.

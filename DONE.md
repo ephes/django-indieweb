@@ -11,6 +11,15 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   both command entries, preservation of other pages, and stable regeneration.
 - Updated the development guide and changelog Unreleased.
 
+### Keep the last successful docs preview (round 237 B33)
+
+- Build strict Sphinx HTML in a separate directory and replace the local
+  preview after the build succeeds.
+- `uv run pytest --no-cov -q tests/test_docs_workflow.py` checks both slices.
+  The preview test reproduced a late warning overwriting the previous build
+  and now checks recovery and opening the new index on retry.
+- Updated the development guide and changelog Unreleased.
+
 ## 2026-11-26
 
 ### Webmention metadata admission (round 224 B07)

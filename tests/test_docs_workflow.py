@@ -35,7 +35,15 @@ def docs_checkout(tmp_path: Path) -> Path:
     uv.chmod(0o755)
 
     build = bin_dir / "sphinx-build"
-    build.write_text('#!/bin/sh\nmkdir -p "$5"\necho "new preview" > "$5/index.html"\n')
+    build.write_text(
+        "#!/bin/sh\n"
+        'mkdir -p "$5"\n'
+        'echo "new preview" > "$5/index.html"\n'
+        "if [ -f fail-build ]; then\n"
+        '    echo "WARNING: simulated late warning" >&2\n'
+        '    if [ "$1" = "-W" ]; then exit 1; fi\n'
+        "fi\n"
+    )
     build.chmod(0o755)
     return tmp_path
 
@@ -75,3 +83,31 @@ def test_docs_refreshes_only_generated_command_page(docs_checkout: Path) -> None
     assert rebuild.returncode == 0, rebuild.stdout + rebuild.stderr
     assert page.read_text() == rendered
     assert {path: path.read_bytes() for path in docs.glob("*.rst") if path != page} == unchanged
+
+
+def test_docs_keeps_previous_preview_when_sphinx_warns(docs_checkout: Path) -> None:
+    if not Path(sys.executable).with_name("sphinx-apidoc").is_file():
+        pytest.skip("Sphinx is required to refresh the command page before building")
+    preview = docs_checkout / "docs" / "_build" / "html"
+    preview.mkdir(parents=True)
+    index = preview / "index.html"
+    index.write_text("previous preview\n")
+    old_asset = preview / "old.js"
+    old_asset.write_text("previous asset\n")
+    browser = docs_checkout / "browser-opened"
+    fail_build = docs_checkout / "fail-build"
+    fail_build.touch()
+
+    failed = run_docs(docs_checkout)
+    assert failed.returncode != 0
+    assert "WARNING: simulated late warning" in failed.stderr
+    assert index.read_text() == "previous preview\n"
+    assert old_asset.read_text() == "previous asset\n"
+    assert not browser.exists()
+
+    fail_build.unlink()
+    succeeded = run_docs(docs_checkout)
+    assert succeeded.returncode == 0, succeeded.stdout + succeeded.stderr
+    assert index.read_text() == "new preview\n"
+    assert not old_asset.exists()
+    assert browser.read_text() == index.read_text()
