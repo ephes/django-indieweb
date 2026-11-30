@@ -1,8 +1,10 @@
 import os
 import runpy
 import shutil
+import signal
 import subprocess
 import sys
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -160,3 +162,60 @@ def test_docs_reports_promotion_error_when_restore_fails(docs_checkout: Path, mo
     assert restored
     assert (preview / "index.html").read_text() == "new preview\n"
     assert not previous.exists()
+
+
+def test_docs_reclaims_stage_after_interrupted_build(docs_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fcntl = pytest.importorskip("fcntl")
+    docs = docs_checkout / "docs"
+    build_dir = docs / "_build"
+    preview = build_dir / "html"
+    previous = build_dir / ".html-previous"
+    previous.mkdir(parents=True)
+    (previous / "index.html").write_text("previous preview\n")
+    unrelated = build_dir / ".html-unrelated"
+    unrelated.mkdir()
+    (unrelated / "keep").touch()
+
+    sphinx = docs_checkout / "bin" / "sphinx-build"
+    successful_build = sphinx.read_text()
+    sphinx.write_text(
+        f"#!{sys.executable}\n"
+        "import os, signal, sys\n"
+        "from pathlib import Path\n"
+        "stage = Path(sys.argv[-1])\n"
+        "(stage / 'index.html').write_text('incomplete preview')\n"
+        "(stage / 'partial.js').touch()\n"
+        "Path('abandoned-stage').write_text(str(stage))\n"
+        "os.kill(os.getppid(), signal.SIGKILL)\n"
+        "signal.pause()\n"
+    )
+    monkeypatch.setenv("PATH", str(sphinx.parent), prepend=os.pathsep)
+    command = [sys.executable, str(docs / "build_preview.py")]
+    # Kill the preview parent first, then check the lock while Sphinx is still alive.
+    with subprocess.Popen(command, cwd=docs_checkout, start_new_session=True) as interrupted:
+        try:
+            assert interrupted.wait(timeout=15) == -signal.SIGKILL
+            with (build_dir / ".preview.lock").open("a") as lock:
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    stage_locked = True
+                else:
+                    stage_locked = False
+        finally:
+            with suppress(ProcessLookupError):
+                os.killpg(interrupted.pid, signal.SIGKILL)
+    abandoned = Path((docs_checkout / "abandoned-stage").read_text())
+    assert (abandoned / "partial.js").is_file()
+    assert (preview / "index.html").read_text() == "previous preview\n"
+    assert not previous.exists()
+
+    sphinx.write_text(successful_build)
+    restarted = subprocess.run(command, cwd=docs_checkout, capture_output=True, timeout=15, check=False)
+    assert restarted.returncode == 0, restarted.stderr
+    assert (preview / "index.html").read_text() == "new preview\n"
+    assert not abandoned.exists()
+    assert not (preview / "partial.js").exists()
+    assert not previous.exists()
+    assert (unrelated / "keep").is_file()
+    assert stage_locked

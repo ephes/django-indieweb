@@ -44,6 +44,14 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   failures and proves recovery on retry.
 - Updated the development guide and changelog Unreleased.
 
+### Reclaim interrupted Sphinx preview staging (round 243 B09)
+
+- Reuse one staging path under the preview lock and keep the lock held while
+  Sphinx can still write to the stage.
+- `uv run pytest --no-cov -q tests/test_docs_workflow.py` covers parent and
+  child interruption, inherited lock ownership, and a clean retry.
+- Updated the development guide and changelog Unreleased.
+
 ## 2026-11-26
 
 ### Webmention metadata admission (round 224 B07)

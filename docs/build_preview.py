@@ -4,7 +4,23 @@ import fcntl
 import shutil
 import subprocess
 from pathlib import Path
-from tempfile import TemporaryDirectory
+
+
+def _promote(candidate: Path, preview: Path, previous: Path) -> None:
+    if preview.exists():
+        preview.rename(previous)
+    try:
+        candidate.rename(preview)
+    except OSError as promotion_error:
+        if previous.exists():
+            try:
+                previous.rename(preview)
+            except OSError as restore_error:
+                promotion_error.add_note(f"Could not restore the previous preview from {previous}: {restore_error}")
+        raise
+
+    if previous.exists():
+        shutil.rmtree(previous)
 
 
 def main() -> int:
@@ -13,6 +29,7 @@ def main() -> int:
     build_dir.mkdir(exist_ok=True)
     preview = build_dir / "html"
     previous = build_dir / ".html-previous"
+    candidate = build_dir / ".html-stage"
 
     with (build_dir / ".preview.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
@@ -23,30 +40,22 @@ def main() -> int:
             else:
                 previous.rename(preview)
 
-        with TemporaryDirectory(prefix=".html-", dir=build_dir) as staging:
-            candidate = Path(staging)
-            result = subprocess.run(["sphinx-build", "-W", "-b", "html", docs, candidate], check=False)
-            if result.returncode:
-                return result.returncode
-            if not (candidate / "index.html").is_file():
-                raise SystemExit("Sphinx did not produce an index.html")
+        if candidate.exists():
+            shutil.rmtree(candidate)
+        candidate.mkdir(mode=0o700)
+        # A Sphinx child that outlives this process still owns the stage lock.
+        result = subprocess.run(
+            ["sphinx-build", "-W", "-b", "html", docs, candidate],
+            check=False,
+            pass_fds=(lock.fileno(),),
+        )
+        if result.returncode:
+            shutil.rmtree(candidate)
+            return result.returncode
+        if not (candidate / "index.html").is_file():
+            raise SystemExit("Sphinx did not produce an index.html")
 
-            if preview.exists():
-                preview.rename(previous)
-            try:
-                candidate.rename(preview)
-            except OSError as promotion_error:
-                if previous.exists():
-                    try:
-                        previous.rename(preview)
-                    except OSError as restore_error:
-                        promotion_error.add_note(
-                            f"Could not restore the previous preview from {previous}: {restore_error}"
-                        )
-                raise
-
-        if previous.exists():
-            shutil.rmtree(previous)
+        _promote(candidate, preview, previous)
     return 0
 
 
