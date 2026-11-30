@@ -192,8 +192,9 @@ h-card extensions must contain portable JSON values with finite numbers.
 
 Lease inspection streams metadata in chunks of 500 rows and prints URL
 origin/path descriptions without credentials, queries, fragments or terminal
-controls. Delivery-attempt pruning caps each transaction at 1,000 IDs and the
-write database's SQL parameter limit. If a later batch fails, the command reports
-the number of committed attempt deletions and a retry processes the remaining expired attempts.
-The count excludes cascaded records. If the command cannot write its receipt,
-the error includes the count and retention cutoff.
+controls. With ``INDIEWEB_LOG_REDACTION = "redact"``, valid topic and hub URLs
+appear as stable keyed digests. Delivery-attempt pruning caps each transaction
+at 1,000 IDs and the write database's SQL parameter limit. If a later batch
+fails, the command reports the committed attempt count and a retry processes
+the remaining expired attempts. The count excludes cascaded records. If the
+command cannot write its receipt, the error includes the count and retention cutoff.

@@ -9,6 +9,7 @@ import pytest
 from django.core.management import call_command
 from django.utils import timezone
 
+from indieweb.log_redaction import redact_url
 from indieweb.models import WebSubSubscription
 from indieweb.websub import validate_websub_delivery_signature
 
@@ -69,6 +70,37 @@ def test_lease_cli_omits_credentials_and_controls(topic, hub):
     assert f"expired: #{row.pk}" in text
     assert "lease_expires_at=" in text
     assert "topic.example" in text
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("mode", ["passthrough", "redact"])
+def test_lease_cli_honors_log_redaction(settings, mode):
+    settings.INDIEWEB_LOG_REDACTION = mode
+    topic = "https://topic.example/feed/synthetic-account?topic-query"
+    hub = "https://hub.example:8443/publish/synthetic-subscription#hub-fragment"
+    now = timezone.now()
+    row = WebSubSubscription.objects.create(topic_url=topic, hub_url=hub, state="active", lease_expires_at=now)
+    invalid = WebSubSubscription.objects.create(
+        topic_url=topic, hub_url="https://hub.example:bad/synthetic-invalid", state="active", lease_expires_at=now
+    )
+
+    stdout = StringIO()
+    call_command("websub_subscriptions", stdout=stdout)
+    output = stdout.getvalue()
+
+    if mode == "redact":
+        displayed_topic, displayed_hub = redact_url(topic), redact_url(hub)
+        assert "synthetic-account" not in output
+        assert "synthetic-subscription" not in output
+    else:
+        displayed_topic = "https://topic.example/feed/synthetic-account"
+        displayed_hub = "https://hub.example:8443/publish/synthetic-subscription"
+    expiry = f"lease_expires_at={now.isoformat()}"
+    assert f"expired: #{row.pk} {displayed_topic} via {displayed_hub} {expiry}" in output
+    assert f"expired: #{invalid.pk} {displayed_topic} via [invalid URL] {expiry}" in output
+    assert "topic-query" not in output
+    assert "hub-fragment" not in output
+    assert "synthetic-invalid" not in output
 
 
 @pytest.mark.parametrize(

@@ -2684,7 +2684,10 @@ rather than a failing resource:
 
 The ``notify_websub`` management command applies the same policy to stdout:
 topic and hub URLs are digested, and a request error without an HTTP status
-is printed as the exception class name.
+is printed as the exception class name. The ``websub_subscriptions`` command
+also digests valid topic and hub URLs in redact mode. It still prints
+subscription IDs, lease status, expiration timestamps, and an
+``[invalid URL]`` placeholder for malformed URLs.
 
 Micropub handler failures also honor this policy at WARNING and ERROR:
 ``create_entry``, ``update_entry``, ``delete_entry``, ``undelete_entry``,

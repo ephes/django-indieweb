@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Honor ``INDIEWEB_LOG_REDACTION`` in ``websub_subscriptions`` output by
+  digesting valid topic and hub URLs in redact mode.
+
 * Count only WebSub delivery attempts in prune results and receipts when
   deleting an attempt also cascades to host records.
 

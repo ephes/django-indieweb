@@ -11,11 +11,12 @@ from urllib.parse import urlsplit, urlunsplit
 from django.core.management.base import BaseCommand, CommandError
 from django.utils import timezone
 
+from indieweb.log_redaction import Mode, configured_mode, redact_url
 from indieweb.websub import iter_websub_lease_summaries
 
 
-def _describe_url(value: str) -> str:
-    """Describe origin/path without terminal controls or URL credentials."""
+def _describe_url(value: str, *, mode: Mode = "passthrough") -> str:
+    """Format a valid URL as an origin and path or a keyed digest."""
     if any(not char.isprintable() for char in value):
         return "[invalid URL]"
     try:
@@ -23,12 +24,15 @@ def _describe_url(value: str) -> str:
         host = parsed.hostname
         if parsed.scheme not in {"http", "https"} or not host:
             return "[invalid URL]"
-        authority = f"[{host}]" if ":" in host else host
-        if parsed.port is not None:
-            authority += f":{parsed.port}"
-        return urlunsplit((parsed.scheme, authority, parsed.path, "", ""))
+        port = parsed.port
     except ValueError:
         return "[invalid URL]"
+    if mode == "redact":
+        return redact_url(value, mode=mode)
+    authority = f"[{host}]" if ":" in host else host
+    if port is not None:
+        authority += f":{port}"
+    return urlunsplit((parsed.scheme, authority, parsed.path, "", ""))
 
 
 class Command(BaseCommand):
@@ -61,6 +65,7 @@ class Command(BaseCommand):
             self.stdout.write("No WebSub subscriptions require lease attention")
             return
 
+        mode = configured_mode()
         self.stdout.write(
             f"WebSub subscriptions requiring lease attention at {observed_at.isoformat()} "
             f"(window: {renewal_window_hours:g} hours)"
@@ -69,7 +74,7 @@ class Command(BaseCommand):
             status = "expired" if summary.expired else "renewal_due"
             expires = summary.lease_expires_at.isoformat() if summary.lease_expires_at else "unknown"
             self.stdout.write(
-                f"{status}: #{summary.subscription_id} {_describe_url(summary.topic_url)} "
-                f"via {_describe_url(summary.hub_url)} "
+                f"{status}: #{summary.subscription_id} {_describe_url(summary.topic_url, mode=mode)} "
+                f"via {_describe_url(summary.hub_url, mode=mode)} "
                 f"lease_expires_at={expires}"
             )

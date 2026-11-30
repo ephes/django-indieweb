@@ -6799,3 +6799,13 @@ bundle.
   The cascade regression also passed on PostgreSQL with migrations enabled.
 - Updated the operator notes in `README.rst` and `docs/websub.rst` and the
   Unreleased changelog.
+
+### Honor WebSub log redaction in lease inspection (round 240 B10)
+
+- Show keyed digests for valid topic and hub URLs in redact mode. Preserve
+  readable URLs in passthrough mode, the invalid URL placeholder, and lease
+  metadata in the command output.
+- The new redact-mode regression exposed both URL paths before the fix.
+  Both modes passed with `uv run pytest --no-cov -q tests/test_round92_delivery.py tests/test_websub_subscriber.py::test_websub_subscriptions_command_lists_lease_attention`.
+- Updated the operator notes in `README.rst`, the WebSub and configuration
+  guides, and the Unreleased changelog.

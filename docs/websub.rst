@@ -185,13 +185,14 @@ lease has expired or expires within a configurable renewal window:
    python manage.py websub_subscriptions
    python manage.py websub_subscriptions --renewal-window-hours 6
 
-The command streams metadata only: subscription id, topic/hub origin and path,
-status, and ``lease_expires_at``. The header reports the observation time used
+The command streams the subscription ID, status, ``lease_expires_at``, and
+topic and hub URL descriptions. The header reports the observation time used
 for every row. A lease expiring at or before that instant is marked expired.
-URL userinfo, query strings and fragments are omitted independently of logging
-settings. URLs containing terminal controls
-or invalid authorities are replaced with ``[invalid URL]``; full URLs remain
-available in authenticated admin/data surfaces. It selects only lease metadata
+By default, URL descriptions show the origin and path and omit userinfo,
+query strings and fragments. With ``INDIEWEB_LOG_REDACTION = "redact"``, each
+valid URL is shown as a stable keyed digest. URLs containing terminal controls
+or invalid authorities are shown as ``[invalid URL]`` in either mode. Full URLs
+remain available in authenticated admin/data surfaces. It selects only lease metadata
 in chunks of 500 rows, ordered by lease expiry then primary key, without loading
 secrets, callback tokens or delivery diagnostics. It does not send renewal or unsubscribe requests.
 Applications that want to renew a listed subscription should make an explicit
