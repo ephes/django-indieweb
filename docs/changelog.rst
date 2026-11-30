@@ -94,8 +94,8 @@ Unreleased
   roll back receipt status or Vouch verification.
 
 * Preserve the primary static-site Micropub publication error while closing
-  all held directory descriptors. Report close failures after a successful
-  link as publication uncertainty.
+  all held directory descriptors. When stage cleanup and directory syncs
+  succeed, log directory close failures and return the published post URL.
 * Apply the same relative document path checks to the filesystem, Django
   storage and Git-backed Micropub examples before writing.
 * Close the static-site Micropub staging descriptor if buffered stream

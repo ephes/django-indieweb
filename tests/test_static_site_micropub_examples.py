@@ -194,16 +194,17 @@ def test_local_publication_preserves_refusal_when_stage_cleanup_fails(tmp_path, 
 
 
 @pytest.mark.parametrize("collision", [True, False])
-def test_local_publication_retires_all_directories_when_close_fails(tmp_path, monkeypatch, collision):
+def test_local_publication_retires_all_directories_when_close_fails(tmp_path, monkeypatch, caplog, collision):
     handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
-    document = handler.mapper.build_document({"content": ["Synthetic new post"]})
+    properties = {"content": ["Synthetic new post"], "published": ["2026-05-06T00:00:00+00:00"]}
+    document = handler.mapper.build_document(properties)
     target = tmp_path / document.path
     if collision:
         target.parent.mkdir(parents=True)
         target.write_text("Synthetic existing post")
 
-    open_file, close = os.open, os.close
-    directories, closed = [], []
+    open_file, close, sync = os.open, os.close, os.fsync
+    directories, closed, synced = [], [], []
 
     def track_open(path, flags, *args, **kwargs):
         fd = open_file(path, flags, *args, **kwargs)
@@ -216,19 +217,26 @@ def test_local_publication_retires_all_directories_when_close_fails(tmp_path, mo
         if fd in directories:
             closed.append(fd)
             if len(closed) == 1:
+                assert collision or synced == directories[-3:][::-1]
                 raise OSError("Synthetic directory close failure")
+
+    def track_sync(fd):
+        sync(fd)
+        if fd in directories:
+            synced.append(fd)
 
     with monkeypatch.context() as patches:
         patches.setattr("examples.static_site_micropub.os.open", track_open)
         patches.setattr("examples.static_site_micropub.os.close", fail_first_directory_close)
+        patches.setattr("examples.static_site_micropub.os.fsync", track_sync)
         if collision:
             with pytest.raises(FileExistsError, match="already exists") as caught:
-                handler.save_document(document, DummyUser())
+                handler.create_entry(properties, DummyUser())
             assert any("Synthetic directory close failure" in note for note in caught.value.__notes__)
         else:
-            with pytest.raises(StaticSitePublicationUncertainError, match="publication is uncertain") as caught:
-                handler.save_document(document, DummyUser())
-            assert "Synthetic directory close failure" in str(caught.value.__cause__)
+            entry = handler.create_entry(properties, DummyUser())
+            assert entry.url == document.url
+            assert "Synthetic directory close failure" in caplog.text
 
     assert closed == directories[::-1]
     assert target.read_text() == ("Synthetic existing post" if collision else document.render_markdown())
@@ -521,7 +529,9 @@ def test_local_publication_failure_distinguishes_safe_retry_and_uncertainty(tmp_
         monkeypatch.setattr("examples.static_site_micropub.os.fsync", sync)
         handler.save_document(document, DummyUser())
     else:
-        with pytest.raises(RuntimeError, match="publication.*uncertain.*inspect.*retry") as caught:
+        with pytest.raises(
+            StaticSitePublicationUncertainError, match="publication.*uncertain.*inspect.*retry"
+        ) as caught:
             handler.save_document(document, DummyUser())
         assert isinstance(caught.value.__cause__, OSError)
         assert document.path.as_posix() in str(caught.value)

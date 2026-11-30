@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import json
+import logging
 import os
 import re
 import secrets
@@ -35,6 +36,8 @@ from indieweb.handlers import (
 if TYPE_CHECKING:
     from django.contrib.auth.models import AbstractBaseUser
     from django.core.files.storage import Storage
+
+logger = logging.getLogger(__name__)
 
 
 def _first_text(properties: dict[str, list[Any]], key: str, default: str = "") -> str:
@@ -224,7 +227,7 @@ class StaticSiteMicropubHandler(MicropubContentHandler):
 
 
 class StaticSitePublicationUncertainError(RuntimeError):
-    """The post was linked, but persistence/cleanup failed; inspect before retrying."""
+    """The post was linked, but stage cleanup or directory sync failed."""
 
 
 def _require_stage_identity(stage: str, directory: int, identity: os.stat_result) -> None:
@@ -346,6 +349,7 @@ class LocalFilesystemStaticSiteHandler(StaticSiteMicropubHandler):
 
     def save_document(self, document: StaticPostDocument, user: AbstractBaseUser) -> None:
         published = False
+        publication_confirmed = False
         try:
             with self._publication_directory(document) as (directory, directories_to_sync):
                 stage = f".micropub-{secrets.token_hex(8)}.tmp"
@@ -375,7 +379,15 @@ class LocalFilesystemStaticSiteHandler(StaticSiteMicropubHandler):
                         raise
                     cleanup_error = exc
                 _sync_publication_directories(directories_to_sync, cleanup_error)
+                publication_confirmed = True
         except OSError as exc:
+            if publication_confirmed:
+                logger.warning(
+                    "Static-site directory descriptor close failed after publishing %s",
+                    document.path.as_posix(),
+                    exc_info=True,
+                )
+                return
             if not published:
                 raise
             raise StaticSitePublicationUncertainError(

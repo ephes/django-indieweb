@@ -4,6 +4,14 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-11-30
 
+### Keep confirmed static-site publication results after directory close failures (round 242 B02)
+
+- Log directory close failures after successful stage cleanup and directory
+  syncing. Return the published post URL.
+- `uv run pytest --no-cov -q tests/test_static_site_micropub_examples.py`
+  covers the close regression, collisions and uncertain publication outcomes.
+- Updated the Micropub guide and changelog Unreleased.
+
 ### Refresh the generated management-command API reference (round 237 B33)
 
 - Generate stubs in a temporary directory and install the command reference.
