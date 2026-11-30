@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Store aware outbound Webmention failure starts in UTC and combine buckets
+  for the same instant before folding older failures.
+
 * Preserve the Sphinx preview publication error when restoration also fails,
   and report the restoration error and the path to the retained preview.
 

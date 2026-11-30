@@ -6,7 +6,7 @@ import re
 import time
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext, suppress
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urljoin, urlparse
 from uuid import UUID, uuid4
@@ -118,15 +118,19 @@ def _request_budget(deadline: float | None) -> float:
     return min(budget, deadline - time.monotonic()) if deadline is not None else budget
 
 
-def _fold_oldest_failure_attempts(failures: dict[str, int]) -> dict[str, int]:
+def _failure_clock(started: datetime) -> datetime:
+    return started.astimezone(UTC) if timezone.is_aware(started) else started
+
+
+def _fold_oldest_failure_attempts(failures: dict[datetime, int]) -> dict[datetime, int]:
     """Bound the per-start failure map without changing the total streak.
 
     Failures beyond the newest limit move onto the oldest retained start time,
-    so only a success that started after that time can clear them.
+    so a success must start at or after that time to clear them.
     """
-    if len(failures) <= OUTBOUND_FAILURE_ATTEMPTS_LIMIT:
-        return failures
-    ordered = sorted(failures.items(), key=lambda item: datetime.fromisoformat(item[0]))
+    ordered = sorted(failures.items())
+    if len(ordered) <= OUTBOUND_FAILURE_ATTEMPTS_LIMIT:
+        return dict(ordered)
     overflow = len(ordered) - OUTBOUND_FAILURE_ATTEMPTS_LIMIT
     folded = sum(count for _, count in ordered[: overflow + 1])
     kept = dict(ordered[overflow + 1 :])
@@ -1120,24 +1124,27 @@ class WebmentionSender:
     ) -> dict[str, Any]:
         """Fold the outcome into the failure streak using attempt start order."""
         watermark = target.last_successful_attempt_at
-        if watermark is not None and started < watermark:
+        started = _failure_clock(started)
+        if watermark is not None and started < _failure_clock(watermark):
             return {}
 
-        failures = target.failure_attempts
+        failures: dict[datetime, int] = {}
+        for key, count in target.failure_attempts.items():
+            stamp = _failure_clock(datetime.fromisoformat(key))
+            failures[stamp] = failures.get(stamp, 0) + count
         if not failures and target.consecutive_failures:
             # Old rows only have an aggregate. Preserve it at their last known attempt.
             legacy_attempt = target.last_attempted_at or target.last_sent_at or target.created
-            failures = {legacy_attempt.isoformat(): target.consecutive_failures}
+            failures = {_failure_clock(legacy_attempt): target.consecutive_failures}
 
         if success:
             watermark = started
-            failures = {stamp: count for stamp, count in failures.items() if datetime.fromisoformat(stamp) > started}
+            failures = {stamp: count for stamp, count in failures.items() if stamp > started}
         else:
-            stamp = started.isoformat()
-            failures[stamp] = failures.get(stamp, 0) + 1
-            failures = _fold_oldest_failure_attempts(failures)
+            failures[started] = failures.get(started, 0) + 1
+        failures = _fold_oldest_failure_attempts(failures)
         return {
-            "failure_attempts": failures,
+            "failure_attempts": {stamp.isoformat(): count for stamp, count in failures.items()},
             "consecutive_failures": sum(failures.values()),
             "last_successful_attempt_at": watermark,
         }

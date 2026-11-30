@@ -6832,6 +6832,14 @@ bundle.
 - Updated the operator notes in `README.rst` and `docs/websub.rst` and the
   Unreleased changelog.
 
+### Canonicalize outbound failure clocks (round 245 B08)
+
+- Store equivalent aware attempt starts in the same UTC bucket before folding
+  older failures.
+- `uv run pytest --no-cov -q tests/test_outbound_state.py -k 'clocks_at_the_same_instant or failure_streak or stay_bounded'`
+  covers offset coalescing, late success, and the bucket limit.
+- Updated the Webmention guide and changelog Unreleased.
+
 ### Honor WebSub log redaction in lease inspection (round 240 B10)
 
 - Show keyed digests for valid topic and hub URLs in redact mode. Preserve

@@ -2,7 +2,8 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
-from datetime import timedelta
+from datetime import UTC, timedelta
+from datetime import timezone as fixed_timezone
 from itertools import permutations
 from threading import Barrier, Event
 from unittest.mock import patch
@@ -569,6 +570,37 @@ def test_legacy_failure_streak_settles_at_its_last_known_attempt(attempt_field, 
     row.refresh_from_db()
     assert row.consecutive_failures == expected
     assert sum(row.failure_attempts.values()) == expected
+
+
+@pytest.mark.django_db
+def test_history_coalesces_failure_clocks_at_the_same_instant():
+    started = timezone.now() - timedelta(days=2)
+    east = fixed_timezone(timedelta(hours=2))
+    west = fixed_timezone(timedelta(hours=-5))
+    row = _record(attempt_started_at=started.astimezone(east))
+    row.refresh_from_db()
+    stamp = started.astimezone(UTC).isoformat()
+    assert row.failure_attempts == {stamp: 1}
+
+    _record(attempt_started_at=started.astimezone(west))
+    row.refresh_from_db()
+    assert row.failure_attempts == {stamp: 2}
+
+    # Simulate a row written before clock keys were canonicalized.
+    older = started - timedelta(seconds=1)
+    WebmentionOutboundTarget.objects.filter(pk=row.pk).update(
+        failure_attempts={stamp: 1, started.astimezone(east).isoformat(): 1, older.astimezone(west).isoformat(): 1},
+        consecutive_failures=3,
+    )
+    _record(attempt_started_at=started.astimezone(west))
+    row.refresh_from_db()
+    assert row.failure_attempts == {older.isoformat(): 1, stamp: 3}
+    assert row.consecutive_failures == 4
+
+    _record(attempt_started_at=started + timedelta(seconds=1), success=True)
+    row.refresh_from_db()
+    assert row.failure_attempts == {}
+    assert row.consecutive_failures == 0
 
 
 @pytest.mark.django_db
