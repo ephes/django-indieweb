@@ -36,6 +36,14 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   and now checks recovery and opening the new index on retry.
 - Updated the development guide and changelog Unreleased.
 
+### Preserve the Sphinx preview promotion error (round 243 B09)
+
+- Attach the restoration error and retained build path to the original
+  promotion error. The next invocation attempts to recover the retained build.
+- `uv run pytest --no-cov -q tests/test_docs_workflow.py` covers the two rename
+  failures and proves recovery on retry.
+- Updated the development guide and changelog Unreleased.
+
 ## 2026-11-26
 
 ### Webmention metadata admission (round 224 B07)

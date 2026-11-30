@@ -1,4 +1,5 @@
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -111,3 +112,51 @@ def test_docs_keeps_previous_preview_when_sphinx_warns(docs_checkout: Path) -> N
     assert index.read_text() == "new preview\n"
     assert not old_asset.exists()
     assert browser.read_text() == index.read_text()
+
+
+def test_docs_reports_promotion_error_when_restore_fails(docs_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = docs_checkout / "docs"
+    build_dir = docs / "_build"
+    preview = build_dir / "html"
+    previous = build_dir / ".html-previous"
+    preview.mkdir(parents=True)
+    (preview / "index.html").write_text("previous preview\n")
+    monkeypatch.chdir(docs_checkout)
+    monkeypatch.setenv("PATH", str(docs_checkout / "bin"), prepend=os.pathsep)
+    build_preview = runpy.run_path(str(docs / "build_preview.py"))["main"]
+
+    promotion_error = OSError("candidate rename failed")
+    restore_error = OSError("previous rename failed")
+    rename = Path.rename
+    restored = False
+
+    def fail_promotion_and_restore(source: Path, target: Path) -> Path:
+        if target == preview:
+            if source == previous:
+                raise restore_error
+            raise promotion_error
+        return rename(source, target)
+
+    def track_restore(source: Path, target: Path) -> Path:
+        nonlocal restored
+        moved = rename(source, target)
+        if source == previous and target == preview:
+            assert (preview / "index.html").read_text() == "previous preview\n"
+            restored = True
+        return moved
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "rename", fail_promotion_and_restore)
+        with pytest.raises(OSError) as failed:
+            build_preview()
+
+    assert failed.value is promotion_error
+    assert any(str(previous) in note and str(restore_error) in note for note in failed.value.__notes__)
+    assert not preview.exists()
+    assert (previous / "index.html").read_text() == "previous preview\n"
+
+    monkeypatch.setattr(Path, "rename", track_restore)
+    assert build_preview() == 0
+    assert restored
+    assert (preview / "index.html").read_text() == "new preview\n"
+    assert not previous.exists()

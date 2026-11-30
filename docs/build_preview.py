@@ -35,9 +35,14 @@ def main() -> int:
                 preview.rename(previous)
             try:
                 candidate.rename(preview)
-            except OSError:
+            except OSError as promotion_error:
                 if previous.exists():
-                    previous.rename(preview)
+                    try:
+                        previous.rename(preview)
+                    except OSError as restore_error:
+                        promotion_error.add_note(
+                            f"Could not restore the previous preview from {previous}: {restore_error}"
+                        )
                 raise
 
         if previous.exists():

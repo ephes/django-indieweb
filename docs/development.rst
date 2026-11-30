@@ -245,7 +245,11 @@ when adding or removing a command. The recipe writes only
 Sphinx builds the preview in a temporary directory with warnings treated
 as errors. A failed build prints its diagnostics and leaves the previous
 preview at ``docs/_build/html/index.html``. A successful build replaces
-the preview and opens the new index.
+the preview and opens the new index. If publishing fails, the preview
+script attempts to restore the old build. If restoration also fails, it
+reports the publication error with the restoration error and the path to
+the retained build, ``docs/_build/.html-previous``. The next ``just docs``
+attempts recovery before building again.
 
 For validation without opening a browser, build into a separate directory::
 

@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Preserve the Sphinx preview publication error when restoration also fails,
+  and report the restoration error and the path to the retained preview.
+
 * Honor ``INDIEWEB_LOG_REDACTION`` in ``websub_subscriptions`` output by
   digesting valid topic and hub URLs in redact mode.
 
