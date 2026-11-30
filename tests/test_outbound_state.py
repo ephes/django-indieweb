@@ -604,6 +604,44 @@ def test_history_coalesces_failure_clocks_at_the_same_instant():
 
 
 @pytest.mark.django_db
+@pytest.mark.parametrize("shape", ["mixed", "partial", "list"])
+def test_history_repairs_restored_failure_buckets(shape, caplog, django_capture_on_commit_callbacks):
+    started = timezone.now() - timedelta(days=2)
+    latest = started + timedelta(seconds=3)
+    recent = started + timedelta(seconds=2)
+    row = _record(attempt_started_at=latest)
+    valid = {started.isoformat(): 1, recent.isoformat(): 2}
+    malformed = {
+        "synthetic-invalid-clock": 1,
+        "0001-01-01T00:00:00+01:00": 1,
+        latest.replace(tzinfo=None).isoformat(): 1,
+        **{
+            (latest + timedelta(seconds=offset)).isoformat(): count
+            for offset, count in enumerate([True, "2", 1.5, 0, -1, 10**30])
+        },
+    }
+    buckets = {"mixed": {**valid, **malformed}, "partial": valid, "list": [valid]}[shape]
+    WebmentionOutboundTarget.objects.filter(pk=row.pk).update(failure_attempts=buckets, consecutive_failures=5)
+
+    success_at = started + timedelta(seconds=1)
+    expected = {latest.isoformat(): 5} if shape == "list" else {recent.isoformat(): 2, latest.isoformat(): 2}
+    with django_capture_on_commit_callbacks(execute=True):
+        _record(attempt_started_at=success_at, success=True)
+    row.refresh_from_db()
+    assert row.failure_attempts == expected
+    assert row.consecutive_failures == sum(expected.values())
+    assert row.last_successful_attempt_at == success_at
+    assert row.last_attempted_at == latest
+    assert [record.getMessage() for record in caplog.records] == ["Repaired outbound Webmention failure buckets"]
+
+    next_failure = latest + timedelta(seconds=1)
+    _record(attempt_started_at=next_failure)
+    row.refresh_from_db()
+    assert row.failure_attempts == {**expected, next_failure.isoformat(): 1}
+    assert row.consecutive_failures == sum(expected.values()) + 1
+
+
+@pytest.mark.django_db
 def test_history_failure_attempts_stay_bounded_and_keep_the_streak():
     started = timezone.now() - timedelta(days=2)
     failures = OUTBOUND_FAILURE_ATTEMPTS_LIMIT * 3

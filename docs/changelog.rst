@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Repair malformed or incomplete outbound Webmention failure buckets during
+  settlement so an invalid history row cannot block later outcomes.
+
 * Store aware outbound Webmention failure starts in UTC and combine buckets
   for the same instant before folding older failures.
 

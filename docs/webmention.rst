@@ -1769,7 +1769,11 @@ started at or after that time clears the folded failures. Endpoint, sent and
 source-observation timestamps never move backwards.
 Apply migrations to add the persisted failure timestamps. Existing failure
 streaks carry forward as a group at the last recorded attempt (or the last
-send or row creation when there is no attempt timestamp).
+send or row creation when there is no attempt timestamp). When a restored
+failure map is malformed or incomplete, settlement keeps valid buckets and
+assigns any part of the stored streak they do not account for to that same
+fallback timestamp. The success watermark still governs which failures count.
+A repair emits one warning after commit without including URLs or bucket values.
 
 These history timestamps now refer to attempt start rather than completion;
 resend cooldown and successful-history cutoff windows therefore begin at

@@ -6840,6 +6840,14 @@ bundle.
   covers offset coalescing, late success, and the bucket limit.
 - Updated the Webmention guide and changelog Unreleased.
 
+### Repair restored outbound failure buckets (round 245 B08)
+
+- Validate restored buckets and recover the unrepresented aggregate at the
+  last known attempt before settling new outcomes.
+- `uv run pytest --no-cov -q tests/test_outbound_state.py -k repairs_restored`
+  covers malformed and partial histories, late success, and subsequent failure.
+- Updated the Webmention guide and changelog Unreleased.
+
 ### Honor WebSub log redaction in lease inspection (round 240 B10)
 
 - Show keyed digests for valid topic and hub URLs in redact mode. Preserve

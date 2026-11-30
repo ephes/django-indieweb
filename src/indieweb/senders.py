@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 import httpx
 from bs4 import BeautifulSoup, Tag
 from django.conf import settings
-from django.db import router, transaction
+from django.db import connections, router, transaction
 from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
 
@@ -120,6 +120,34 @@ def _request_budget(deadline: float | None) -> float:
 
 def _failure_clock(started: datetime) -> datetime:
     return started.astimezone(UTC) if timezone.is_aware(started) else started
+
+
+def _log_failure_bucket_repair() -> None:
+    with suppress(Exception):
+        logger.warning("Repaired outbound Webmention failure buckets")
+
+
+def _read_failure_attempts(
+    persisted: object, *, aware: bool, max_count: int | None
+) -> tuple[dict[datetime, int], bool]:
+    if not isinstance(persisted, dict):
+        return {}, True
+    failures: dict[datetime, int] = {}
+    repaired = False
+    for key, count in persisted.items():
+        if type(count) is not int or count <= 0 or (max_count is not None and count > max_count):
+            repaired = True
+            continue
+        try:
+            stamp = _failure_clock(datetime.fromisoformat(key))
+        except (TypeError, ValueError, OverflowError):
+            repaired = True
+            continue
+        if timezone.is_aware(stamp) != aware:
+            repaired = True
+            continue
+        failures[stamp] = failures.get(stamp, 0) + count
+    return failures, repaired
 
 
 def _fold_oldest_failure_attempts(failures: dict[datetime, int]) -> dict[datetime, int]:
@@ -1113,39 +1141,61 @@ class WebmentionSender:
             expiry = target.resend_claim_expires_at
             if claim is not None and (expiry is None or expiry <= timezone.now()):
                 return None
-            updates.update(self._settle_outbound_failures(target, started, success))
+            updates.update(self._settle_outbound_failures(target, started, success, using=using))
             rows.filter(pk=target.pk).update(**updates)
             target.refresh_from_db(using=using)
         return target
 
     @staticmethod
     def _settle_outbound_failures(
-        target: WebmentionOutboundTarget, started: datetime, success: bool
+        target: WebmentionOutboundTarget, started: datetime, success: bool, *, using: str
     ) -> dict[str, Any]:
         """Fold the outcome into the failure streak using attempt start order."""
         watermark = target.last_successful_attempt_at
+        if watermark is not None:
+            watermark = _failure_clock(watermark)
         started = _failure_clock(started)
-        if watermark is not None and started < _failure_clock(watermark):
+        if watermark is not None and started < watermark:
             return {}
 
-        failures: dict[datetime, int] = {}
-        for key, count in target.failure_attempts.items():
-            stamp = _failure_clock(datetime.fromisoformat(key))
-            failures[stamp] = failures.get(stamp, 0) + count
-        if not failures and target.consecutive_failures:
-            # Old rows only have an aggregate. Preserve it at their last known attempt.
-            legacy_attempt = target.last_attempted_at or target.last_sent_at or target.created
-            failures = {_failure_clock(legacy_attempt): target.consecutive_failures}
+        _, max_count = connections[using].ops.integer_field_range("PositiveIntegerField")
+        failures, repaired = _read_failure_attempts(
+            target.failure_attempts, aware=timezone.is_aware(started), max_count=max_count
+        )
 
+        known = sum(failures.values())
+        repaired = repaired or known != target.consecutive_failures
+        if known < target.consecutive_failures:
+            # Recover only the unrepresented part of the aggregate.
+            legacy_attempt = _failure_clock(target.last_attempted_at or target.last_sent_at or target.created)
+            failures[legacy_attempt] = failures.get(legacy_attempt, 0) + target.consecutive_failures - known
         if success:
             watermark = started
             failures = {stamp: count for stamp, count in failures.items() if stamp > started}
         else:
             failures[started] = failures.get(started, 0) + 1
+            if watermark is not None:
+                retained = {stamp: count for stamp, count in failures.items() if stamp >= watermark}
+                repaired = repaired or len(retained) != len(failures)
+                failures = retained
+        total = sum(failures.values())
+        if max_count is not None and total > max_count:
+            # Unrepresentable restored totals lose their oldest counts first.
+            excess = total - max_count
+            for stamp in sorted(failures):
+                excess -= failures[stamp]
+                if excess < 0:
+                    failures[stamp] = -excess
+                    break
+                del failures[stamp]
+            total = max_count
+            repaired = True
         failures = _fold_oldest_failure_attempts(failures)
+        if repaired:
+            transaction.on_commit(_log_failure_bucket_repair, using=using)
         return {
             "failure_attempts": {stamp.isoformat(): count for stamp, count in failures.items()},
-            "consecutive_failures": sum(failures.values()),
+            "consecutive_failures": total,
             "last_successful_attempt_at": watermark,
         }
 
