@@ -4,6 +4,14 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-11-30
 
+### Check static-site staging length before linking (round 242 B02)
+
+- Refuse to publish a staging file whose length differs from the rendered
+  UTF-8 document. Preserve the size error if stage cleanup also fails.
+- `uv run pytest --no-cov -q tests/test_static_site_micropub_examples.py`
+  covers short writes, cleanup errors and successful Unicode publication.
+- Updated the Micropub guide and changelog Unreleased.
+
 ### Keep confirmed static-site publication results after directory close failures (round 242 B02)
 
 - Log directory close failures after successful stage cleanup and directory

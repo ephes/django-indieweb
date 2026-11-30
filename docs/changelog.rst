@@ -96,6 +96,8 @@ Unreleased
 * Preserve the primary static-site Micropub publication error while closing
   all held directory descriptors. When stage cleanup and directory syncs
   succeed, log directory close failures and return the published post URL.
+* Reject a static-site Micropub staging file whose byte length differs from
+  the rendered UTF-8 document before linking the final post.
 * Apply the same relative document path checks to the filesystem, Django
   storage and Git-backed Micropub examples before writing.
 * Close the static-site Micropub staging descriptor if buffered stream

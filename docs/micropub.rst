@@ -185,8 +185,10 @@ does not run Jekyll, Hugo, Eleventy, Git, or deployment commands:
 site uses a different permalink policy. The filesystem example rejects an
 already-existing target path so hosts must choose their own slug-collision
 policy instead of silently overwriting a post.
-It stages the complete UTF-8 document in the target directory, flushes and
-syncs it, then publishes with ``os.link``. This exclusive operation lets
+It stages the UTF-8 document in the target directory, flushes and syncs it,
+then checks that the staged file has the expected byte length before
+publishing with ``os.link``. A size mismatch raises a storage error and
+triggers stage cleanup before any final post is created. The exclusive link lets
 exactly one concurrent create win; a collision raises ``FileExistsError``.
 Readers of the final path see a complete document. The handler owns the
 staging descriptor even if opening the buffered stream fails. It holds the

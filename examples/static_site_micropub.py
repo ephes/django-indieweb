@@ -357,9 +357,12 @@ class LocalFilesystemStaticSiteHandler(StaticSiteMicropubHandler):
                 try:
                     with _open_stage(stage, directory) as (fd, identity):
                         with os.fdopen(fd, "wb", closefd=False) as staged:
-                            staged.write(document.render_markdown().encode("utf-8"))
+                            payload = document.render_markdown().encode("utf-8")
+                            staged.write(payload)
                             staged.flush()
                             os.fsync(staged.fileno())
+                        if os.fstat(fd).st_size != len(payload):
+                            raise OSError(errno.EIO, "Static-site staging file has an unexpected size", stage)
                         _require_stage_identity(stage, directory, identity)
                         try:
                             os.link(

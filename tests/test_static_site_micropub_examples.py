@@ -2,6 +2,7 @@ import errno
 import os
 import stat
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Barrier
@@ -119,7 +120,7 @@ def test_local_filesystem_handler_writes_under_configured_root(tmp_path):
 
     entry = handler.create_entry(
         {
-            "content": ["Filesystem body"],
+            "content": ["Filesystem body with café"],
             "mp-slug": ["filesystem-note"],
             "published": ["2026-05-06T00:00:00+00:00"],
         },
@@ -129,7 +130,7 @@ def test_local_filesystem_handler_writes_under_configured_root(tmp_path):
     stored_file = tmp_path / "content/posts/2026-05-06-filesystem-note.md"
     assert entry.url == "https://example.org/posts/2026/05/06/filesystem-note/"
     assert stored_file.exists()
-    assert "Filesystem body" in stored_file.read_text(encoding="utf-8")
+    assert "Filesystem body with café" in stored_file.read_text(encoding="utf-8")
 
 
 def test_local_filesystem_published_post_honours_the_umask(tmp_path):
@@ -322,6 +323,37 @@ def test_local_filesystem_interrupted_stage_never_publishes_partial_post(tmp_pat
 
     assert not target.exists()
     assert list(target.parent.iterdir()) == []
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_local_filesystem_rejects_short_staged_write(tmp_path, monkeypatch, cleanup_fails):
+    handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
+    document = handler.mapper.build_document({"content": ["Synthetic café"]})
+    target = tmp_path / document.path
+    fdopen = os.fdopen
+
+    @contextmanager
+    def short_writer(*args, **kwargs):
+        with fdopen(*args, **kwargs) as staged:
+            write = staged.write
+            staged.write = lambda payload: write(payload[:-1])
+            yield staged
+
+    def fail_cleanup(*args, **kwargs):
+        raise PermissionError("Synthetic stage cleanup failure")
+
+    with monkeypatch.context() as patches:
+        patches.setattr("examples.static_site_micropub.os.fdopen", short_writer)
+        if cleanup_fails:
+            patches.setattr("examples.static_site_micropub.os.unlink", fail_cleanup)
+        with pytest.raises(OSError, match="Static-site staging file has an unexpected size") as caught:
+            handler.save_document(document, DummyUser())
+
+    assert caught.value.errno == errno.EIO
+    assert not target.exists()
+    assert len(list(target.parent.glob(".micropub-*.tmp"))) == int(cleanup_fails)
+    if cleanup_fails:
+        assert any("Synthetic stage cleanup failure" in note for note in caught.value.__notes__)
 
 
 def test_local_filesystem_handler_rejects_paths_outside_configured_root(tmp_path):
