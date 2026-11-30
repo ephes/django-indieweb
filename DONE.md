@@ -6786,3 +6786,16 @@ bundle.
   cannot roll back verification. A batch that committed with zero deletions
   also reports its count when its host callback raises. Both regressions failed
   before the follow-up.
+
+## 2026-11-30
+
+### Count only WebSub delivery attempts in prune receipts (round 240 B10)
+
+- Count deleted attempt rows using Django's per-model totals. Host diagnostics
+  still cascade, and the receipt still tracks batch commits.
+- The new regression deleted two diagnostic rows and one attempt before the
+  fix but reported three attempts. It reports one after the fix. The pruning
+  suite passed with `uv run pytest --no-cov -q tests/test_prune_websub_delivery_attempts.py`.
+  The cascade regression also passed on PostgreSQL with migrations enabled.
+- Updated the operator notes in `README.rst` and `docs/websub.rst` and the
+  Unreleased changelog.

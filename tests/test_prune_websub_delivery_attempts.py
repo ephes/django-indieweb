@@ -10,7 +10,7 @@ from unittest.mock import patch
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
-from django.db import DatabaseError, connection, connections, transaction
+from django.db import DatabaseError, connection, connections, models, transaction
 from django.db.models.signals import post_delete, pre_delete
 from django.test.utils import CaptureQueriesContext
 
@@ -64,6 +64,37 @@ def test_prune_deletes_only_attempts_older_than_the_cutoff(attempts):
     assert (result.retention_days, result.cutoff, result.matched, result.deleted) == (30, CUTOFF, 2, 2)
     assert result.dry_run is False
     assert _remaining(attempts) == {"at_cutoff", "recent"}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_prune_counts_only_delivery_attempts_when_diagnostics_cascade(subscription, settings):
+    # The collector discovers reverse relations through installed apps.
+    settings.INSTALLED_APPS = [*settings.INSTALLED_APPS, "tests"]
+
+    class PruneDiagnostic(models.Model):
+        attempt = models.ForeignKey(WebSubDeliveryAttempt, on_delete=models.CASCADE)
+
+        class Meta:
+            app_label = "tests"
+
+        def __str__(self) -> str:
+            return f"Prune diagnostic {self.pk}"
+
+    attempt = _attempt(subscription, CUTOFF - timedelta(days=1))
+
+    with connection.schema_editor() as editor:
+        editor.create_model(PruneDiagnostic)
+    try:
+        PruneDiagnostic.objects.bulk_create([PruneDiagnostic(attempt=attempt), PruneDiagnostic(attempt=attempt)])
+
+        result = prune_websub_delivery_attempts(retention_days=30, now=NOW)
+
+        assert not PruneDiagnostic.objects.exists()
+        assert not WebSubDeliveryAttempt.objects.filter(pk=attempt.pk).exists()
+        assert (result.matched, result.deleted, result.committed) == (1, 1, True)
+    finally:
+        with connection.schema_editor() as editor:
+            editor.delete_model(PruneDiagnostic)
 
 
 def test_prune_dry_run_counts_without_deleting(attempts):

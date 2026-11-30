@@ -1260,7 +1260,8 @@ def _delete_expired_websub_attempts(
                 batch = list(expired.order_by("pk").values_list("pk", flat=True)[:batch_size])
                 if not batch:
                     return deleted
-                batch_deleted = attempts.filter(pk__in=batch).delete()[0]
+                _, deleted_by_model = attempts.filter(pk__in=batch).delete()
+                batch_deleted = deleted_by_model.get(WebSubDeliveryAttempt._meta.label, 0)
             if not owns_transactions:
                 deleted += batch_deleted
     except Exception as exc:
@@ -1285,7 +1286,8 @@ def prune_websub_delivery_attempts(
     are kept. Rows are deleted in primary-key batches of at most ``batch_size``
     (capped at 1,000 and the write backend's public
     parameter limit) until none is left, so one run drains the backlog without
-    one unbounded ``DELETE``. ``dry_run`` only counts. Subscriptions, their
+    one unbounded ``DELETE``. The count includes only attempt rows, even when
+    related rows cascade. ``dry_run`` only counts. Subscriptions, their
     ``last_delivery_*`` summary fields and the ``WebSubAcceptedDelivery``
     replay-protection rows are never touched. Every query runs on the
     database that ``WebSubDeliveryAttempt`` is written to

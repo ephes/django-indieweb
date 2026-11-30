@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Count only WebSub delivery attempts in prune results and receipts when
+  deleting an attempt also cascades to host records.
+
 * Refresh the management-command API reference with ``just docs-api`` or
   ``just docs``, including WebSub subscription inspection and delivery-attempt
   pruning.
