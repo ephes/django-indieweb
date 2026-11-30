@@ -150,6 +150,34 @@ def test_docs_preserves_sphinx_status_when_stage_cleanup_fails(
     assert not stage.exists()
 
 
+def test_docs_rejects_a_linked_preview_index(docs_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    docs = docs_checkout / "docs"
+    build_dir = docs / "_build"
+    index = build_dir / "html" / "index.html"
+    index.parent.mkdir(parents=True)
+    index.write_text("previous preview\n")
+    external = docs_checkout / "external.html"
+    external.write_text("temporary index\n")
+    builder = docs_checkout / "bin" / "sphinx-build"
+    regular_build = builder.read_text()
+    builder.write_text('#!/bin/sh\nln -s "$PWD/external.html" "$5/index.html"\n')
+    monkeypatch.chdir(docs_checkout)
+    monkeypatch.setenv("PATH", str(builder.parent), prepend=os.pathsep)
+    build_preview = runpy.run_path(str(docs / "build_preview.py"))["main"]
+
+    with pytest.raises(SystemExit, match=r"regular index\.html.*\.html-stage"):
+        build_preview()
+    external.unlink()
+    stage = build_dir / ".html-stage"
+    assert (stage / "index.html").is_symlink()
+    assert index.read_text() == "previous preview\n"
+
+    builder.write_text(regular_build)
+    assert build_preview() == 0
+    assert index.read_text() == "new preview\n"
+    assert not stage.exists()
+
+
 def test_docs_reports_promotion_error_when_restore_fails(docs_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     docs = docs_checkout / "docs"
     build_dir = docs / "_build"

@@ -249,7 +249,9 @@ until it exits if the preview script is interrupted. A failed build prints its
 diagnostics and leaves the previous preview at ``docs/_build/html/index.html``.
 The preview helper returns Sphinx's exit status even if stage cleanup fails.
 It reports the cleanup failure and retries cleanup under the lock on the next run.
-A successful build replaces the preview and opens the new index.
+A successful build replaces the preview and opens the new index only if
+the staged ``index.html`` is a regular file. A missing index or a link leaves the
+previous preview intact and the stage available for cleanup on the next run.
 
 If publishing fails, the preview script attempts to restore the old build.
 If restoration also fails, it reports the publication error with the

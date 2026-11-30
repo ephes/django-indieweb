@@ -6855,6 +6855,13 @@ bundle.
   the retained preview, and a clean retry.
 - Updated the development guide and changelog Unreleased.
 
+### Reject linked Sphinx preview indexes (round 245 B09)
+
+- Check the staged index file type before moving the current preview.
+- `uv run pytest --no-cov -q tests/test_docs_workflow.py` covers linked index
+  rejection, stage reclamation, and promotion of a regular index.
+- Updated the development guide and changelog Unreleased.
+
 ### Honor WebSub log redaction in lease inspection (round 240 B10)
 
 - Show keyed digests for valid topic and hub URLs in redact mode. Preserve

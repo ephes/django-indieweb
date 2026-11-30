@@ -2,6 +2,7 @@
 
 import fcntl
 import shutil
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -56,8 +57,12 @@ def main() -> int:
             except OSError:
                 print("Could not remove .html-stage after Sphinx failed. Retry on the next run.", file=sys.stderr)
             return result.returncode
-        if not (candidate / "index.html").is_file():
-            raise SystemExit("Sphinx did not produce an index.html")
+        try:
+            index_mode = (candidate / "index.html").lstat().st_mode
+        except FileNotFoundError:
+            index_mode = 0
+        if not stat.S_ISREG(index_mode):
+            raise SystemExit("Sphinx did not produce a regular index.html. Retry will reclaim .html-stage.")
 
         _promote(candidate, preview, previous)
     return 0

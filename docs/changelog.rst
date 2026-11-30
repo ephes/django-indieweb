@@ -6,6 +6,8 @@ Changelog
 Unreleased
 ----------
 
+* Require a regular staged Sphinx index before replacing the local preview.
+
 * Preserve the Sphinx exit status when cleanup after a failed preview build
   fails. The next ``just docs`` run retries cleanup.
 
