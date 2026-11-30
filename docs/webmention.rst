@@ -1774,6 +1774,8 @@ failure map is malformed or incomplete, settlement keeps valid buckets and
 assigns any part of the stored streak they do not account for to that same
 fallback timestamp. The success watermark still governs which failures count.
 A repair emits one warning after commit without including URLs or bucket values.
+Carrying a legacy aggregate forward from an empty failure map is not a repair
+and does not warn.
 
 These history timestamps now refer to attempt start rather than completion;
 resend cooldown and successful-history cutoff windows therefore begin at

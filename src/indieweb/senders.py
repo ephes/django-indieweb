@@ -1164,7 +1164,9 @@ class WebmentionSender:
         )
 
         known = sum(failures.values())
-        repaired = repaired or known != target.consecutive_failures
+        # Rows from before failure_attempts existed carry only the aggregate; that is not a repair.
+        legacy = target.failure_attempts == {}
+        repaired = repaired or (known != target.consecutive_failures and not legacy)
         if known < target.consecutive_failures:
             # Recover only the unrepresented part of the aggregate.
             legacy_attempt = _failure_clock(target.last_attempted_at or target.last_sent_at or target.created)

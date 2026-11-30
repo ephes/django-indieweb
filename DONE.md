@@ -6846,6 +6846,7 @@ bundle.
   last known attempt before settling new outcomes.
 - `uv run pytest --no-cov -q tests/test_outbound_state.py -k repairs_restored`
   covers malformed and partial histories, late success, and subsequent failure.
+- Legacy rows that only carry an aggregate settle without the repair warning.
 - Updated the Webmention guide and changelog Unreleased.
 
 ### Preserve Sphinx failure status during stage cleanup (round 245 B09)
