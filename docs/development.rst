@@ -247,6 +247,8 @@ as errors. Each run takes the preview lock and discards any contents left in
 that staging directory by an interrupted build. Sphinx holds the same lock
 until it exits if the preview script is interrupted. A failed build prints its
 diagnostics and leaves the previous preview at ``docs/_build/html/index.html``.
+The preview helper returns Sphinx's exit status even if stage cleanup fails.
+It reports the cleanup failure and retries cleanup under the lock on the next run.
 A successful build replaces the preview and opens the new index.
 
 If publishing fails, the preview script attempts to restore the old build.

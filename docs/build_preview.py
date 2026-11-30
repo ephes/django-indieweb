@@ -3,6 +3,7 @@
 import fcntl
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 
@@ -50,7 +51,10 @@ def main() -> int:
             pass_fds=(lock.fileno(),),
         )
         if result.returncode:
-            shutil.rmtree(candidate)
+            try:
+                shutil.rmtree(candidate)
+            except OSError:
+                print("Could not remove .html-stage after Sphinx failed. Retry on the next run.", file=sys.stderr)
             return result.returncode
         if not (candidate / "index.html").is_file():
             raise SystemExit("Sphinx did not produce an index.html")

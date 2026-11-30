@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Preserve the Sphinx exit status when cleanup after a failed preview build
+  fails. The next ``just docs`` run retries cleanup.
+
 * Repair malformed or incomplete outbound Webmention failure buckets during
   settlement so an invalid history row cannot block later outcomes.
 

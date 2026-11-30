@@ -44,7 +44,7 @@ def docs_checkout(tmp_path: Path) -> Path:
         'echo "new preview" > "$5/index.html"\n'
         "if [ -f fail-build ]; then\n"
         '    echo "WARNING: simulated late warning" >&2\n'
-        '    if [ "$1" = "-W" ]; then exit 1; fi\n'
+        '    if [ "$1" = "-W" ]; then exit 7; fi\n'
         "fi\n"
     )
     build.chmod(0o755)
@@ -114,6 +114,40 @@ def test_docs_keeps_previous_preview_when_sphinx_warns(docs_checkout: Path) -> N
     assert index.read_text() == "new preview\n"
     assert not old_asset.exists()
     assert browser.read_text() == index.read_text()
+
+
+def test_docs_preserves_sphinx_status_when_stage_cleanup_fails(
+    docs_checkout: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    docs = docs_checkout / "docs"
+    build_dir = docs / "_build"
+    index = build_dir / "html" / "index.html"
+    stage = build_dir / ".html-stage"
+    index.parent.mkdir(parents=True)
+    index.write_text("previous preview\n")
+    fail_build = docs_checkout / "fail-build"
+    fail_build.touch()
+    monkeypatch.chdir(docs_checkout)
+    monkeypatch.setenv("PATH", str(docs_checkout / "bin"), prepend=os.pathsep)
+    build_preview = runpy.run_path(str(docs / "build_preview.py"))["main"]
+
+    def fail_cleanup(path: Path) -> None:
+        assert path == stage
+        raise PermissionError("synthetic cleanup failure")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(shutil, "rmtree", fail_cleanup)
+        assert build_preview() == 7
+    assert ".html-stage" in capsys.readouterr().err
+    assert index.read_text() == "previous preview\n"
+    staged_asset = stage / "failed.js"
+    staged_asset.touch()
+
+    fail_build.unlink()
+    assert build_preview() == 0
+    assert index.read_text() == "new preview\n"
+    assert not (index.parent / staged_asset.name).exists()
+    assert not stage.exists()
 
 
 def test_docs_reports_promotion_error_when_restore_fails(docs_checkout: Path, monkeypatch: pytest.MonkeyPatch) -> None:

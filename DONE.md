@@ -6848,6 +6848,13 @@ bundle.
   covers malformed and partial histories, late success, and subsequent failure.
 - Updated the Webmention guide and changelog Unreleased.
 
+### Preserve Sphinx failure status during stage cleanup (round 245 B09)
+
+- Report failed stage cleanup while returning the builder's exit status.
+- `uv run pytest --no-cov -q tests/test_docs_workflow.py` covers exit status,
+  the retained preview, and a clean retry.
+- Updated the development guide and changelog Unreleased.
+
 ### Honor WebSub log redaction in lease inspection (round 240 B10)
 
 - Show keyed digests for valid topic and hub URLs in redact mode. Preserve
