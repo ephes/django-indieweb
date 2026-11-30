@@ -283,7 +283,7 @@ Building and Publishing Releases
     uv run pytest
     uv run mypy
     uv run prek run --all-files
-    uv run sphinx-build -W -b html docs docs/_build/html
+    uv run sphinx-build -W -b html docs docs/_build/check
     tox -p auto
 
 4. Clean old package artifacts and build the package::
@@ -364,7 +364,7 @@ Development Commands Summary
     just loc
 
     # Build documentation
-    uv run sphinx-build -W -b html docs docs/_build/html
+    uv run sphinx-build -W -b html docs docs/_build/check
 
     # Build package
     uv build

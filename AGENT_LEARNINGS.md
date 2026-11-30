@@ -19,7 +19,7 @@ dump.
   with validation, documentation, and changelog notes. If documentation or a
   changelog update is not needed, say that explicitly.
 - Validate Sphinx docs without staging generated output. Use
-  `uv run sphinx-build -W -b html docs docs/_build/html`, and check
+  `uv run sphinx-build -W -b html docs docs/_build/check`, and check
   `git ls-files docs/_build --modified --others --exclude-standard`; it should
   print nothing.
 - Use `prek`, not `pre-commit`, for configured hooks. The normal command is

@@ -88,7 +88,7 @@ Ready to contribute? Here's how to set up ``django-indieweb`` for local developm
     $ uv run ruff check .              # Linting
     $ uv run ruff format .             # Code formatting
     $ uv run prek run --all-files      # All configured hooks
-    $ uv run sphinx-build -W -b html docs docs/_build/html
+    $ uv run sphinx-build -W -b html docs docs/_build/check
 
 6. To test against the supported Python and Django version matrix, use tox::
 
@@ -162,7 +162,7 @@ Here's a quick reference of development commands::
     just docs
 
     # Validate documentation without opening a browser
-    uv run sphinx-build -W -b html docs docs/_build/html
+    uv run sphinx-build -W -b html docs docs/_build/check
 
     # Run tox for the supported Python/Django matrix
     tox
