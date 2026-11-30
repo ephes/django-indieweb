@@ -2,6 +2,15 @@
 
 Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but include validation and documentation/changelog notes so future contributors can understand what changed.
 
+## 2026-11-30
+
+### Refresh the generated management-command API reference (round 237 B33)
+
+- Generate stubs in a temporary directory and install the command reference.
+- The focused docs workflow test reproduced the stale index and now checks
+  both command entries, preservation of other pages, and stable regeneration.
+- Updated the development guide and changelog Unreleased.
+
 ## 2026-11-26
 
 ### Webmention metadata admission (round 224 B07)

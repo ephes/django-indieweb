@@ -61,11 +61,17 @@ clean-pyc:
 # Remove all build and Python artifacts
 clean: clean-build clean-pyc
 
+# Refresh the generated management-command reference
+docs-api:
+    #!/usr/bin/env sh
+    set -eu
+    stubs=$(mktemp -d)
+    trap 'rm -rf "$stubs"' EXIT
+    uv run sphinx-apidoc --no-toc -o "$stubs" src/indieweb "**/migrations/*"
+    cp "$stubs/indieweb.management.commands.rst" docs/
+
 # Generate Sphinx HTML documentation and open in browser
-docs:
-    rm -f docs/django-indieweb.rst
-    rm -f docs/modules.rst
-    uv run sphinx-apidoc -o docs/ src/indieweb "**/migrations/*"
+docs: docs-api
     rm -rf docs/_build/html
     uv run sphinx-build -W -b html docs docs/_build/html
     uv run python -c "import webbrowser; from pathlib import Path; webbrowser.open(Path('docs/_build/html/index.html').absolute().as_uri())"

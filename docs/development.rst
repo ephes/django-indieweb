@@ -237,6 +237,11 @@ To build and preview the documentation locally::
 
     just docs
 
+The preview refreshes the generated management-command reference first. Run
+``just docs-api`` to refresh that page on its own and commit its changes
+when adding or removing a command. The recipe writes only
+``docs/indieweb.management.commands.rst``.
+
 For validation without opening a browser, run Sphinx directly with warnings
 treated as errors::
 
