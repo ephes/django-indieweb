@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Avoid reserving a SQLite writer when WebSub delivery-attempt pruning has
+  no expired rows to delete.
+
 * Confirm local static-site creates after successful directory syncs even
   if stage cleanup fails. Directory sync failures still report uncertainty.
 

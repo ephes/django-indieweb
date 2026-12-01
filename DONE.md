@@ -6889,3 +6889,11 @@ bundle.
 - `uv run pytest --no-cov -q tests/test_static_site_micropub_examples.py`
   covers stage cleanup and sync failures alone and in combination.
 - Updated the Micropub guide and changelog Unreleased.
+
+### Avoid empty SQLite WebSub prune write reservations (round 246 B36)
+
+- Probe for expired attempts before reserving the SQLite writer. Recheck
+  candidates in the write transaction and preserve provisional match counts.
+- `uv run pytest --no-cov -q tests/test_prune_websub_delivery_attempts.py`
+  covers an independent SQLite writer and a candidate refreshed after probing.
+- Updated the WebSub guide and changelog Unreleased.

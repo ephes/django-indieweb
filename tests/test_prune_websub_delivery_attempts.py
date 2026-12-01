@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import nullcontext
+import sqlite3
+from contextlib import closing, nullcontext
 from datetime import UTC, datetime, timedelta
 from io import StringIO
 from unittest.mock import patch
@@ -145,11 +146,10 @@ def test_prune_drains_every_batch(subscription, django_assert_num_queries):
         _attempt(subscription, CUTOFF - timedelta(days=day + 1))
     recent = _attempt(subscription, NOW)
 
-    # 1 count + 4 batch selects (3, 3, 1, 0 rows) + 3 deletes,
-    # plus a savepoint/release pair for each atomic batch (including empty).
-    # SQLite also reserves the writer before each select.
-    reservations = 4 if connection.vendor == "sqlite" else 0
-    with django_assert_num_queries(16 + reservations):
+    # SQLite: count, four probes, three batch selects, three reservations,
+    # three deletes and three savepoint/release pairs. Other backends use an
+    # empty fourth batch instead of probes and writer reservations.
+    with django_assert_num_queries(20 if connection.vendor == "sqlite" else 16):
         result = prune_websub_delivery_attempts(retention_days=30, now=NOW, batch_size=3)
 
     assert (result.matched, result.deleted) == (7, 7)
@@ -161,6 +161,43 @@ def test_prune_with_nothing_to_delete_reports_zero(attempts):
 
     assert (result.matched, result.deleted) == (0, 0)
     assert _remaining(attempts) == set(attempts)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_empty_sqlite_prune_succeeds_while_another_connection_holds_writer(subscription):
+    if connection.vendor != "sqlite":
+        pytest.skip("SQLite writer reservation")
+    recent = _attempt(subscription, NOW)
+
+    with closing(sqlite3.connect(connection.settings_dict["NAME"], uri=True, timeout=0)) as writer:
+        writer.execute("BEGIN IMMEDIATE")
+        result = prune_websub_delivery_attempts(retention_days=30, now=NOW)
+
+    assert (result.matched, result.deleted, result.committed) == (0, 0, True)
+    assert WebSubDeliveryAttempt.objects.filter(pk=recent.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sqlite_prune_rechecks_rows_after_positive_probe(subscription, monkeypatch):
+    if connection.vendor != "sqlite":
+        pytest.skip("SQLite writer reservation")
+    attempt = _attempt(subscription, CUTOFF - timedelta(days=1))
+    exists = models.QuerySet.exists
+
+    def refresh_after_probe(queryset):
+        found = exists(queryset)
+        if found and queryset.model is WebSubDeliveryAttempt:
+            assert not connection.in_atomic_block
+            WebSubDeliveryAttempt.objects.filter(pk=attempt.pk).update(received_at=NOW)
+        return found
+
+    with monkeypatch.context() as patches:
+        patches.setattr(models.QuerySet, "exists", refresh_after_probe)
+        result = prune_websub_delivery_attempts(retention_days=30, now=NOW)
+
+    assert (result.matched, result.deleted, result.committed) == (1, 0, True)
+    attempt.refresh_from_db()
+    assert attempt.received_at == NOW
 
 
 def test_prune_uses_the_setting_when_no_days_are_passed(attempts, settings):

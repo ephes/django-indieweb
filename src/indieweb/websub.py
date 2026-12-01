@@ -1246,6 +1246,10 @@ def _delete_expired_websub_attempts(
         while True:
             batch_deleted = 0
             batch_committed = False
+            # The initial count is provisional. Check for work before taking
+            # SQLite's write reservation, then select the batch under it.
+            if connection.vendor == "sqlite" and not expired.exists():
+                return deleted
             with transaction.atomic(using=alias):
                 if owns_transactions:
                     # Registered before the delete, so it runs right after the
@@ -1286,7 +1290,8 @@ def prune_websub_delivery_attempts(
     are kept. Rows are deleted in primary-key batches of at most ``batch_size``
     (capped at 1,000 and the write backend's public
     parameter limit) until none is left, so one run drains the backlog without
-    one unbounded ``DELETE``. The count includes only attempt rows, even when
+    one unbounded ``DELETE``. SQLite probes for expired rows before reserving
+    a writer for each batch. The count includes only attempt rows, even when
     related rows cascade. ``dry_run`` only counts. Subscriptions, their
     ``last_delivery_*`` summary fields and the ``WebSubAcceptedDelivery``
     replay-protection rows are never touched. Every query runs on the

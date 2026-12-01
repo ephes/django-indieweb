@@ -614,7 +614,10 @@ Out-of-range values raise ``ValueError`` in the helper or ``CommandError``
 in the command before any query or deletion, including in dry-run mode. Rows
 are deleted in primary-key batches (``--batch-size``, default 1000) until none
 is left, so a single run drains a large backlog without one unbounded
-``DELETE``. The command prints the cutoff and the number of delivery attempts
+``DELETE``. On SQLite, the command checks for expired attempts before
+reserving a writer for each batch. An empty check takes no write reservation.
+The batch is selected again inside the write transaction after a positive
+check. The command prints the cutoff and the number of delivery attempts
 it deleted or, with ``--dry-run``, would delete. Django still cascades deletions
 to related host records according to their model definitions. The deleted
 counts in command receipts, API results and errors include only attempt rows.
