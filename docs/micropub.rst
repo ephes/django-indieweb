@@ -230,16 +230,17 @@ A failure before the exclusive link creates no final post and may be
 retried after fixing storage (an existing-post collision still requires the
 host's slug policy). The handler attempts to close every opened directory
 descriptor. If stage cleanup or a directory close also fails, the handler
-preserves the original error and adds a diagnostic note. If stage cleanup
-or directory syncing fails after the link, the post remains in place and
+preserves the original error and adds a diagnostic note. If directory
+syncing fails after the link, the post remains in place and
 ``StaticSitePublicationUncertainError`` identifies its relative path. The
-underlying error retains any additional failures as diagnostic notes. Stop
-the writer, inspect the post and any ``.micropub-*.tmp`` stage, reconcile it
-with the request, repair storage and sync the directory chain
-before deciding whether to acknowledge or retry. Once stage cleanup and all
-required directory syncs succeed, a directory descriptor close failure is
-reported through best-effort logging. The create returns the post URL even
-if the host logger raises.
+sync error retains any additional failures as diagnostic notes. Stop the
+writer, inspect the post and any ``.micropub-*.tmp`` stage, reconcile it with
+the request, repair storage and sync the directory chain before deciding
+whether to acknowledge or retry. Once all required directory syncs succeed,
+the create returns the post URL. A stage retirement failure may leave a
+hidden stage. The handler attempts to log its name and any directory
+descriptor close failure, and still returns the URL if the host logger
+raises.
 A process kill can leave a complete post or hidden stage without an
 acknowledgement. Inspect and remove abandoned stages only after ensuring
 the writer has stopped.

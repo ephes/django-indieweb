@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Confirm local static-site creates after successful directory syncs even
+  if stage cleanup fails. Directory sync failures still report uncertainty.
+
 * Preserve confirmed local static-site creates when logging a directory close
   failure raises.
 

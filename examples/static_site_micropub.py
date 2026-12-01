@@ -227,7 +227,7 @@ class StaticSiteMicropubHandler(MicropubContentHandler):
 
 
 class StaticSitePublicationUncertainError(RuntimeError):
-    """The post was linked, but stage cleanup or directory sync failed."""
+    """The post was linked, but directory sync failed."""
 
 
 def _require_stage_identity(stage: str, directory: int, identity: os.stat_result) -> None:
@@ -299,7 +299,31 @@ def _open_directory(path: str, *, ancestor: bool, dir_fd: int | None = None) -> 
             primary.add_note(f"Static-site directory descriptor close failed: {exc}")
 
 
-def _sync_publication_directories(directories: list[int], error: OSError | None) -> None:
+def _publish_stage(
+    document: StaticPostDocument, stage: str, directory: int, fd: int, identity: os.stat_result
+) -> None:
+    with os.fdopen(fd, "wb", closefd=False) as staged:
+        payload = document.render_markdown().encode("utf-8")
+        staged.write(payload)
+        staged.flush()
+        os.fsync(staged.fileno())
+    if os.fstat(fd).st_size != len(payload):
+        raise OSError(errno.EIO, "Static-site staging file has an unexpected size", stage)
+    _require_stage_identity(stage, directory, identity)
+    try:
+        os.link(
+            stage,
+            document.path.name,
+            src_dir_fd=directory,
+            dst_dir_fd=directory,
+            follow_symlinks=False,
+        )
+    except FileExistsError as exc:
+        raise FileExistsError(f"Static-site document already exists: {document.path.as_posix()}") from exc
+
+
+def _sync_publication_directories(directories: list[int]) -> None:
+    error: OSError | None = None
     # Sync children before the directory entries naming them.
     for directory in reversed(directories):
         try:
@@ -356,33 +380,29 @@ class LocalFilesystemStaticSiteHandler(StaticSiteMicropubHandler):
                 cleanup_error = None
                 try:
                     with _open_stage(stage, directory) as (fd, identity):
-                        with os.fdopen(fd, "wb", closefd=False) as staged:
-                            payload = document.render_markdown().encode("utf-8")
-                            staged.write(payload)
-                            staged.flush()
-                            os.fsync(staged.fileno())
-                        if os.fstat(fd).st_size != len(payload):
-                            raise OSError(errno.EIO, "Static-site staging file has an unexpected size", stage)
-                        _require_stage_identity(stage, directory, identity)
-                        try:
-                            os.link(
-                                stage,
-                                document.path.name,
-                                src_dir_fd=directory,
-                                dst_dir_fd=directory,
-                                follow_symlinks=False,
-                            )
-                            published = True
-                        except FileExistsError as exc:
-                            raise FileExistsError(
-                                f"Static-site document already exists: {document.path.as_posix()}"
-                            ) from exc
+                        _publish_stage(document, stage, directory, fd, identity)
+                        published = True
                 except OSError as exc:
                     if not published:
                         raise
                     cleanup_error = exc
-                _sync_publication_directories(directories_to_sync, cleanup_error)
+                try:
+                    _sync_publication_directories(directories_to_sync)
+                except OSError as exc:
+                    if cleanup_error is not None:
+                        exc.add_note(f"Static-site stage retirement failed for {stage}: {cleanup_error}")
+                        for note in getattr(cleanup_error, "__notes__", ()):
+                            exc.add_note(note)
+                    raise
                 publication_confirmed = True
+                if cleanup_error is not None:
+                    with contextlib.suppress(Exception):
+                        logger.warning(
+                            "Static-site stage retirement failed after publishing %s; inspect stage %s",
+                            document.path.as_posix(),
+                            stage,
+                            exc_info=cleanup_error,
+                        )
         except OSError as exc:
             if publication_confirmed:
                 # A host logging failure must not change the confirmed result.

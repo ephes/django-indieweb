@@ -6881,3 +6881,11 @@ bundle.
 - `uv run pytest --no-cov -q tests/test_static_site_micropub_examples.py`
   verifies that a raising host logger leaves the returned URL and post intact.
 - Updated the Micropub guide and changelog Unreleased.
+
+### Distinguish stage retirement failures from uncertain publication (round 246 B36)
+
+- Report the stage name after a confirmed create if stage retirement failed.
+  A directory sync failure remains the cause of an uncertain publication.
+- `uv run pytest --no-cov -q tests/test_static_site_micropub_examples.py`
+  covers stage cleanup and sync failures alone and in combination.
+- Updated the Micropub guide and changelog Unreleased.

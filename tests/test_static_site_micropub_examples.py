@@ -444,7 +444,9 @@ def test_local_publication_and_cleanup_keep_held_directory(tmp_path, monkeypatch
 
 
 @pytest.mark.parametrize("replace_after_link", [False, True])
-def test_local_publication_refuses_to_use_or_remove_a_replaced_stage(tmp_path, monkeypatch, replace_after_link):
+def test_local_publication_refuses_to_use_or_remove_a_replaced_stage(
+    tmp_path, monkeypatch, caplog, replace_after_link
+):
     handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
     document = handler.mapper.build_document({"content": ["Synthetic original"]})
     target = tmp_path / document.path
@@ -468,9 +470,8 @@ def test_local_publication_refuses_to_use_or_remove_a_replaced_stage(tmp_path, m
     monkeypatch.setattr("examples.static_site_micropub.os.fsync", sync_stage)
     monkeypatch.setattr("examples.static_site_micropub.os.link", link_stage)
     if replace_after_link:
-        with pytest.raises(RuntimeError, match="publication is uncertain") as caught:
-            handler.save_document(document, DummyUser())
-        assert "staging file changed" in str(caught.value.__cause__)
+        handler.save_document(document, DummyUser())
+        assert "staging file changed" in caplog.text
         assert target.read_text() == document.render_markdown()
     else:
         with pytest.raises(OSError, match="staging file changed"):
@@ -557,7 +558,28 @@ def test_local_publication_syncs_file_then_link_cleanup_and_all_directories(tmp_
             os.fstat(fd)
 
 
-@pytest.mark.parametrize("failure", ["file", "leaf", "ancestor", "cleanup", "cleanup_and_leaf"])
+def test_local_publication_returns_entry_when_only_stage_cleanup_fails(tmp_path, monkeypatch, caplog):
+    handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
+    properties = {"content": ["Synthetic staged post"], "published": ["2026-05-06T00:00:00+00:00"]}
+    document = handler.mapper.build_document(properties)
+    target = tmp_path / document.path
+
+    def fail_cleanup(*args, **kwargs):
+        raise OSError("Synthetic cleanup failure")
+
+    with monkeypatch.context() as patches:
+        patches.setattr("examples.static_site_micropub.os.unlink", fail_cleanup)
+        entry = handler.create_entry(properties, DummyUser())
+
+    assert entry.url == document.url
+    assert target.read_text() == document.render_markdown()
+    (stage,) = target.parent.glob(".micropub-*.tmp")
+    assert stage.samefile(target)
+    assert stage.name in caplog.text
+    assert "Synthetic cleanup failure" in caplog.text
+
+
+@pytest.mark.parametrize("failure", ["file", "leaf", "ancestor", "cleanup_and_leaf"])
 def test_local_publication_failure_distinguishes_safe_retry_and_uncertainty(tmp_path, monkeypatch, failure):
     handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
     document = handler.mapper.build_document({"mp-slug": ["uncertain"], "content": ["Synthetic retained post"]})
@@ -565,7 +587,7 @@ def test_local_publication_failure_distinguishes_safe_retry_and_uncertainty(tmp_
     sync, unlink = os.fsync, os.unlink
     synced_directories = []
     sync_attempts = []
-    cleanup_fails = failure in {"cleanup", "cleanup_and_leaf"}
+    cleanup_fails = failure == "cleanup_and_leaf"
     sync_failure_at = {"leaf": 1, "ancestor": 2, "cleanup_and_leaf": 1}.get(failure)
 
     def fail_sync(fd):
@@ -598,16 +620,16 @@ def test_local_publication_failure_distinguishes_safe_retry_and_uncertainty(tmp_
             StaticSitePublicationUncertainError, match="publication.*uncertain.*inspect.*retry"
         ) as caught:
             handler.save_document(document, DummyUser())
-        assert isinstance(caught.value.__cause__, OSError)
+        cause = caught.value.__cause__
+        assert isinstance(cause, OSError)
+        assert "Synthetic directory sync failure" in str(cause)
         assert document.path.as_posix() in str(caught.value)
         assert target.read_text() == document.render_markdown()
         assert sync_attempts == [
             path.stat().st_ino for path in (target, target.parent, target.parent.parent, tmp_path)
         ]
         if cleanup_fails:
-            assert "Synthetic cleanup failure" in str(caught.value.__cause__)
-            notes = getattr(caught.value.__cause__, "__notes__", [])
-            assert any("Synthetic directory sync failure" in note for note in notes) == (failure == "cleanup_and_leaf")
+            assert any("Synthetic cleanup failure" in note for note in cause.__notes__)
         monkeypatch.setattr("examples.static_site_micropub.os.fsync", sync)
         monkeypatch.setattr("examples.static_site_micropub.os.unlink", unlink)
         with pytest.raises(FileExistsError):
