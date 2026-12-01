@@ -244,6 +244,39 @@ def test_local_publication_retires_all_directories_when_close_fails(tmp_path, mo
     assert not list(target.parent.glob(".micropub-*"))
 
 
+def test_local_publication_returns_entry_when_close_warning_raises(tmp_path, monkeypatch):
+    handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
+    properties = {"content": ["Synthetic new post"], "published": ["2026-05-06T00:00:00+00:00"]}
+    document = handler.mapper.build_document(properties)
+    close, sync = os.close, os.fsync
+    synced_directories = set()
+    warnings = []
+
+    def track_sync(fd):
+        sync(fd)
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            synced_directories.add(fd)
+
+    def fail_directory_close(fd):
+        close(fd)
+        if fd in synced_directories:
+            raise OSError("Synthetic directory close failure")
+
+    def fail_warning(message, path, *, exc_info):
+        warnings.append(path)
+        raise RuntimeError("Synthetic host logging failure")
+
+    with monkeypatch.context() as patches:
+        patches.setattr("examples.static_site_micropub.os.close", fail_directory_close)
+        patches.setattr("examples.static_site_micropub.os.fsync", track_sync)
+        patches.setattr("examples.static_site_micropub.logger.warning", fail_warning)
+        entry = handler.create_entry(properties, DummyUser())
+
+    assert warnings == [document.path.as_posix()]
+    assert entry.url == document.url
+    assert (tmp_path / document.path).read_text() == document.render_markdown()
+
+
 def test_local_filesystem_concurrent_creates_publish_one_complete_post(tmp_path, monkeypatch):
     handler = LocalFilesystemStaticSiteHandler(content_root=tmp_path, public_base_url="https://example.org/")
     documents = [

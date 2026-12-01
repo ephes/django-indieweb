@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Preserve confirmed local static-site creates when logging a directory close
+  failure raises.
+
 * Require a regular staged Sphinx index before replacing the local preview.
 
 * Preserve the Sphinx exit status when cleanup after a failed preview build

@@ -238,7 +238,8 @@ the writer, inspect the post and any ``.micropub-*.tmp`` stage, reconcile it
 with the request, repair storage and sync the directory chain
 before deciding whether to acknowledge or retry. Once stage cleanup and all
 required directory syncs succeed, a directory descriptor close failure is
-logged as a warning and the create still returns the post URL.
+reported through best-effort logging. The create returns the post URL even
+if the host logger raises.
 A process kill can leave a complete post or hidden stage without an
 acknowledgement. Inspect and remove abandoned stages only after ensuring
 the writer has stopped.

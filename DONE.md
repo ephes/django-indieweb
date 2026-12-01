@@ -6872,3 +6872,12 @@ bundle.
   Both modes passed with `uv run pytest --no-cov -q tests/test_round92_delivery.py tests/test_websub_subscriber.py::test_websub_subscriptions_command_lists_lease_attention`.
 - Updated the operator notes in `README.rst`, the WebSub and configuration
   guides, and the Unreleased changelog.
+
+## 2026-12-01
+
+### Preserve confirmed static-site creates when warning handlers fail (round 246 B36)
+
+- Report directory close failures through best-effort logging after publication.
+- `uv run pytest --no-cov -q tests/test_static_site_micropub_examples.py`
+  verifies that a raising host logger leaves the returned URL and post intact.
+- Updated the Micropub guide and changelog Unreleased.

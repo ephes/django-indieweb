@@ -385,11 +385,13 @@ class LocalFilesystemStaticSiteHandler(StaticSiteMicropubHandler):
                 publication_confirmed = True
         except OSError as exc:
             if publication_confirmed:
-                logger.warning(
-                    "Static-site directory descriptor close failed after publishing %s",
-                    document.path.as_posix(),
-                    exc_info=True,
-                )
+                # A host logging failure must not change the confirmed result.
+                with contextlib.suppress(Exception):
+                    logger.warning(
+                        "Static-site directory descriptor close failed after publishing %s",
+                        document.path.as_posix(),
+                        exc_info=True,
+                    )
                 return
             if not published:
                 raise
