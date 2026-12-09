@@ -526,3 +526,12 @@ capability on older Django versions), preserves current/replay rows, injects a
 failure after a real DELETE and checks current-batch rollback plus retry.
 The CLI projection oracle checks one metadata-only SELECT, stable ordering and
 500-row fetch chunks over 1,105 synthetic subscriptions.
+
+Executable tutorial checks
+--------------------------
+
+The pytest suite executes the tutorial's JavaScript using Node.js (18 or newer)
+and its Web Crypto implementation, with synthetic browser storage and network
+responses. Install Node.js alongside Python before running the suite. These
+checks also send the generated PKCE values through the real Django test
+endpoints; no browser, external identity provider or real account is needed.

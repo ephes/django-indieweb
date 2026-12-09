@@ -2,6 +2,18 @@
 
 Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but include validation and documentation/changelog notes so future contributors can understand what changed.
 
+## 2026-12-09
+
+### Secure IndieAuth tutorial and adapter examples (round 68 B12, integrated)
+
+- Tutorial validates issued raw bearer keys through `Token.get_for_raw_key`
+  (active owner, expiry, malformed headers and storage hashes rejected) and
+  uses Web Crypto state plus S256 PKCE that is consumed once; credentials are
+  saved only after a validated token exchange. Host adapter examples in the
+  Micropub, Webmention and configuration docs are complete and executable.
+- Ported from the parked branch `park/r68-indieweb-doc-examples` onto
+  `develop`; executable RST/JS example tests run in the normal pytest suite.
+
 ## 2026-11-30
 
 ### Check static-site staging length before linking (round 242 B02)

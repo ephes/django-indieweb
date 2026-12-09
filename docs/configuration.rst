@@ -2544,18 +2544,25 @@ disabled). For an internet-facing IndieAuth/Micropub deployment, copy the
 settings block below into your ``settings.py`` and customise for your
 domain:
 
+The :ref:`tutorial-pkce-client` example generates S256 challenges with Web
+Crypto and consumes its state/verifier once on callback. Configure this
+client's exact origin and callback in the allowlists below, and give the
+logged-in user a matching profile URL for ``INDIEWEB_BIND_ME_TO_USER``.
+
 .. code-block:: python
 
    # Hardened defaults for public IndieAuth/Micropub endpoints.
    INDIEWEB_REQUIRE_PKCE = True
    INDIEWEB_REQUIRE_PKCE_S256 = True
    INDIEWEB_BIND_ME_TO_USER = True
+   # The tutorial client sends window.location.origin (no trailing slash)
+   # as client_id and redirects to /auth/callback on the same origin.
    INDIEWEB_ALLOWED_CLIENT_IDS = [
-       "https://your-trusted-app.example/",
+       "https://your-trusted-app.example",
    ]
    INDIEWEB_REDIRECT_URI_ALLOWLIST = {
-       "https://your-trusted-app.example/": [
-           "https://your-trusted-app.example/oauth/callback",
+       "https://your-trusted-app.example": [
+           "https://your-trusted-app.example/auth/callback",
        ],
    }
    INDIEWEB_RATE_LIMITS = {

@@ -6,6 +6,17 @@ Changelog
 Unreleased
 ----------
 
+* Complete the custom Micropub handler with a shared canonical URL/author
+  lookup and an update method that validates the whole request before saving
+  and answers HTTP 204; make both Webmention adapter examples independently
+  importable and fix their smoke check.
+
+* Correct tutorial bearer validation for hashed storage and add a Web Crypto
+  S256 client flow with single-use callback state and checked token exchange;
+  a reloaded or failed callback keeps existing credentials. The production
+  hardening snippet now admits the tutorial client's ``client_id`` and
+  callback.
+
 * Avoid reserving a SQLite writer when WebSub delivery-attempt pruning has
   no expired rows to delete.
 

@@ -54,10 +54,33 @@ handler:
 .. code:: python
 
    # myapp/micropub_handler.py
+   import re
+   from urllib.parse import urlsplit
+
+   from django.db import router, transaction
+
    from indieweb.handlers import MicropubContentHandler, MicropubEntry
    from myapp.models import BlogPost
 
    class BlogPostMicropubHandler(MicropubContentHandler):
+       # Set this to your canonical public origin, without a trailing slash.
+       public_origin = 'https://blog.example'
+
+       def _get_post_from_url(self, url, user, posts=None):
+           try:
+               path = urlsplit(url).path
+           except ValueError as exc:
+               raise ValueError('Invalid post URL') from exc
+           match = re.fullmatch(r'/blog/([A-Za-z0-9_-]+)/', path)
+           if not match or url not in (path, self.public_origin + path):
+               raise ValueError('Invalid post URL')
+           if posts is None:
+               posts = BlogPost.objects.all()
+           try:
+               return posts.get(slug=match[1], author=user)
+           except BlogPost.DoesNotExist as exc:
+               raise ValueError('Post not found or not owned') from exc
+
        def create_entry(self, properties, user):
            if properties.get('post-status', ['published']) != ['published']:
                raise ValueError('This handler only supports published posts')
@@ -86,44 +109,77 @@ handler:
            )
 
        def get_entry(self, url, user):
-           # Parse URL to get post
            try:
-               post = BlogPost.objects.get(
-                   slug=url.split('/')[-2],  # Adjust based on your URL structure
-                   author=user
-               )
-               return MicropubEntry(
-                   url=post.get_absolute_url(),
-                   properties={
-                       'name': [post.title],
-                       'content': [post.content],
-                       'published': [post.created.isoformat()],
-                   }
-               )
-           except BlogPost.DoesNotExist:
+               post = self._get_post_from_url(url, user)
+           except ValueError:
                return None
+           return MicropubEntry(url=post.get_absolute_url(), properties=self._properties(post))
+
+       def _properties(self, post):
+           return {
+               'name': [post.title],
+               'content': [post.content],
+               'published': [post.created.isoformat()],
+           }
 
        def update_entry(self, url, updates, user):
-           # Implement update logic
-           post = self._get_post_from_url(url, user)
-
-           if 'replace' in updates:
-               for key, values in updates['replace'].items():
-                   if key == 'content':
-                       post.content = values[0]
-                   elif key == 'name':
-                       post.title = values[0]
-
-           post.save()
-           return self.get_entry(url, user)
+           # Validate everything before writing; ValueError becomes HTTP 400.
+           if set(updates) != {'replace'}:
+               raise ValueError('Only replace updates are supported')
+           fields = {'content': 'content', 'name': 'title'}
+           changes = {}
+           for key, values in updates['replace'].items():
+               if key not in fields or len(values) != 1 or not isinstance(values[0], str):
+                   raise ValueError(f'Unsupported replacement for {key!r}')
+               changes[fields[key]] = values[0]
+           if not changes:
+               raise ValueError('No supported replacement given')
+           db = router.db_for_write(BlogPost)
+           # Lock the owned row on the write database until the write commits.
+           with transaction.atomic(using=db):
+               post = self._get_post_from_url(url, user, self._locked(db))
+               for field, value in changes.items():
+                   setattr(post, field, value)
+               post.save(using=db, update_fields=list(changes))
+           # Return the accepted URL unchanged so the endpoint answers 204.
+           return MicropubEntry(url=url, properties=self._properties(post))
 
        def delete_entry(self, url, user):
-           post = self._get_post_from_url(url, user)
-           post.delete()
+           db = router.db_for_write(BlogPost)
+           with transaction.atomic(using=db):
+               self._get_post_from_url(url, user, self._locked(db)).delete(using=db)
+
+       def _locked(self, db):
+           return BlogPost.objects.using(db).select_for_update()
 
        def undelete_entry(self, url, user):
            # Implement if you support soft deletes
            raise NotImplementedError("Undelete not supported")
+
+This example assumes your ``BlogPost`` model generates a unique slug on creation,
+has the fields and tag manager shown above, and returns ``/blog/<slug>/`` from
+``get_absolute_url()``. Set ``public_origin`` to your canonical HTTPS origin.
+The shared lookup accepts only that exact absolute URL or the root-relative
+path, with an ASCII letter/digit/underscore/hyphen slug and trailing slash.
+Queries, fragments, encoded paths, other origins and other routes are rejected;
+all reads and mutations filter by the authenticated author before accessing the
+post. Missing and foreign-owned posts share the same failure response.
+
+The update example supports only ``replace`` with exactly one string value for
+``name`` or ``content``. It validates the whole request before saving and raises
+``ValueError`` (HTTP 400) for ``add``, ``delete``, other properties, empty or
+multi-valued replacements, so a rejected update changes nothing. Update and
+delete look the post up with ``select_for_update()`` inside
+``transaction.atomic()``, all on the model's write database
+(``router.db_for_write``), so the owned row stays locked from the ownership
+check through the write (including the cascading delete of its tag links), and
+updates write only the replaced columns. SQLite has no row locks; there a
+concurrent writer makes the transaction fail instead. A successful update
+returns the submitted URL and answers HTTP 204. Extend it for other
+properties and operations your model supports. Delete is permanent.
+Undelete is deliberately unsupported and raises ``NotImplementedError``; clients
+must not request it for this handler. Use a soft-delete model and implement
+owned-object restoration if your application needs undelete.
 
 4. Configure Your Handler
 ~~~~~~~~~~~~~~~~~~~~~~~~~
