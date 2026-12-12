@@ -67,6 +67,17 @@ def test_locked_selector_includes_security_fix() -> None:
     assert all(Version(package["version"]) >= Version("4.1") for package in selectors)
 
 
+def test_filelock_dev_constraint_and_lock_include_security_fix() -> None:
+    pyproject = tomllib.loads((ROOT_DIR / "pyproject.toml").read_text())
+    constraints = [Requirement(item) for item in pyproject["tool"]["uv"]["constraint-dependencies"]]
+    minimum = Version("4.3.0")
+    assert any(req.name == "filelock" and _declares_floor_at_or_above(req.specifier, minimum) for req in constraints)
+
+    lock = tomllib.loads((ROOT_DIR / "uv.lock").read_text())
+    versions = [Version(pkg["version"]) for pkg in lock["package"] if pkg["name"] == "filelock"]
+    assert versions and min(versions) >= minimum
+
+
 def test_readthedocs_installs_project_runtime_dependencies() -> None:
     config = (ROOT_DIR / ".readthedocs.yml").read_text()
 

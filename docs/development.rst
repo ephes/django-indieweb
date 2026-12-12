@@ -19,6 +19,16 @@ Clone the repository and install dependencies using uv::
 
 This will create a virtual environment and install all dependencies including development tools.
 
+Run ``uv sync --locked`` after pulling lockfile changes. The development
+constraint ``filelock>=4.3.0`` applies to tox, virtualenv and python-discovery.
+It does not add a runtime dependency. To check the oldest supported Python
+line and inspect the dependency paths, run::
+
+    uv lock --check
+    uv sync --locked --python 3.11
+    uv pip check
+    uv tree --locked --invert --package filelock
+
 Debug authentication helper
 ---------------------------
 

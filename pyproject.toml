@@ -76,7 +76,7 @@ Source = "https://github.com/ephes/django-indieweb"
 [tool.uv]
 # Floors for transitive dev tooling with security fixes (Dependabot alerts).
 constraint-dependencies = [
-    "filelock>=4.2.1",
+    "filelock>=4.3.0",
     "virtualenv>=21.14.9",
 ]
 

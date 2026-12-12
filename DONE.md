@@ -2,6 +2,25 @@
 
 Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but include validation and documentation/changelog notes so future contributors can understand what changed.
 
+## 2026-12-12
+
+### Update the development filelock constraint
+
+- Ran `uv lock --python 3.11 --upgrade-package filelock`. Only filelock
+  changed, from 4.2.9 to 4.5.2. The new constraint requires at least 4.3.0.
+- Compared both versions with the open GitHub Dependabot ranges for
+  `uv.lock` using `packaging.specifiers.SpecifierSet`. All 30 matched
+  4.2.9 and none matched 4.5.2. The ranges were `<4.3.0` (26),
+  `>=4.2.1,<=4.2.12` (3) and `>=3.13.2,<=4.2.11` (1).
+- On Python 3.11.13, `uv lock --check --python 3.11`,
+  `uv sync --locked --python 3.11` and `uv pip check` passed with tox 4.32.0,
+  virtualenv 21.15.5 and python-discovery 1.6.1. Verified the interpreter
+  with `tox config -e py311-django52 -k base_python` and created a working
+  environment with `virtualenv --no-seed --python python3.11`.
+- `uv run --locked pytest --no-cov -q tests/test_project_metadata.py` passed
+  (9 tests), as did Ruff and mypy. Documented the sync and verification
+  steps in `docs/development.rst` and the update in the Unreleased changelog.
+
 ## 2026-12-09
 
 ### Secure IndieAuth tutorial and adapter examples (round 68 B12, integrated)

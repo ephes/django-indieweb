@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Raise the development constraint for filelock to 4.3.0 and lock 4.5.2
+  to address 30 Dependabot alerts. Runtime dependencies are unchanged.
+
 * Complete the custom Micropub handler with a shared canonical URL/author
   lookup and an update method that validates the whole request before saving
   and answers HTTP 204; make both Webmention adapter examples independently
