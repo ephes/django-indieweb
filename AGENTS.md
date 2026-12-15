@@ -4,117 +4,63 @@ This is a Django application that implements IndieWeb protocols including IndieA
 
 ## Project Structure & Module Organization
 
-- `src/indieweb/` - Django app with IndieAuth, Micropub, and Webmention logic
-  - `models.py` - Django models
-  - `views.py` - IndieAuth and Micropub endpoint views
-  - `urls.py` - URL routing
-  - `migrations/` - Database migrations
-  - `management/` - Django management commands
-  - `templatetags/` - Custom template tags
-  - `templates/` - HTML templates
-  - `static/` - Static assets
-- `tests/` - Pytest suite using `tests.settings` (set via `DJANGO_SETTINGS_MODULE`); mirrors app modules and holds fixtures
-  - `test_auth_endpoint.py` - IndieAuth tests
-  - `test_micropub_endpoint.py` - Micropub tests
-  - `test_token_endpoint.py` - Token endpoint tests
-  - `test_models.py` - Model tests
+- `src/indieweb/` - Django app with IndieAuth, Micropub, Webmention, and WebSub logic (`models.py`, `views.py`,
+  `urls.py`, `migrations/`, `management/commands/`, `templatetags/`, `templates/indieweb/`, `static/{css,js,img}/`)
+- `tests/` - Pytest suite using `tests.settings` (set via `DJANGO_SETTINGS_MODULE` in `pyproject.toml`); test files
+  are `tests/test_*.py` and roughly mirror app modules (e.g. `test_auth_endpoint.py`, `test_micropub_endpoint.py`,
+  `test_token_endpoint.py`, `test_models.py`)
 - `docs/` - Sphinx documentation (`just docs` builds HTML)
 - `docs/development.rst` - contributor setup, quality gates, and the detailed release process
 - `examples/`, `example_project.py`, `client.py` - Reference integrations and smoke-test helpers
+- `specs/` - Design notes and specs for individual work items
+- `AGENT_LEARNINGS.md` - Curated, reviewed repo-specific lessons for agents
 - `BACKLOG.md` - Planned work items, grouped by priority. The single source of truth for upcoming work; this project no longer uses Beads or any external issue tracker.
 - `DONE.md` - Completed backlog items, append-only, grouped by date. Each entry records the completion date, summary, validation commands, documentation note, and changelog note.
 
 ## Development Setup
 
-This project uses:
-- Python 3.11.5+ (supports 3.11, 3.12, 3.13, 3.14)
-- Django
-- uv for packaging and dependency management
+- Python 3.11.5+ (supports 3.11, 3.12, 3.13, 3.14), Django 5.2 / 6.0 / 6.1
+- uv for packaging and dependency management (`uv_build` backend)
 - Ruff for linting and formatting (line length: 119)
-- prek hooks for code quality
+- prek runs the hooks from `.pre-commit-config.yaml`
 
 ## Build, Test, and Development Commands
 
-### Installation
 ```bash
-# Install dependencies
-uv sync
+uv sync                       # or: just install
 
-# Or using justfile
-just install
-```
-
-### Testing
-```bash
-# Run all tests
-uv run pytest
-
-# Or using justfile
-just test
-
-# Target specific tests
-uv run pytest tests/test_file.py::TestClass::test_case -v
-
-# Run tests matching a keyword
+# Tests (pytest addopts include --reuse-db, --no-migrations and coverage with the fail_under gate)
+uv run pytest                 # or: just test
+uv run pytest tests/test_file.py::TestClass::test_case -v   # or: just test-one tests/test_file.py::...
 uv run pytest -k "keyword"
+uv run pytest --cov-report=html   # HTML coverage report in htmlcov/
 
-# Or using justfile for single test
-just test-one tests/test_file.py::TestClass::test_case
-
-# Run tests with coverage and the configured coverage gate
-uv run pytest
-
-# Generate and open an HTML coverage report
-uv run pytest --cov-report=html
-open htmlcov/index.html
-
-# Run the supported Python/Django matrix with tox
+# Supported Python/Django matrix (also runs the required storage-sqlite lane)
 tox
-```
+tox -e py313-django52-migrations  # tests with real migrations
+uv run tox -e storage-sqlite       # required concurrency/storage regressions on file SQLite
 
-### Type Checking
-```bash
-# Run mypy type checks
-uv run mypy
-
-# Or using justfile
-just typecheck
-```
-
-### Linting & Formatting
-```bash
-# Run ruff linting
+# Type checking, lint, hooks
+uv run mypy                   # or: just typecheck
 uv run ruff check .
-
-# Format code with ruff
 uv run ruff format .
+just lint                     # ruff check --fix + ruff format
+uv run prek run --all-files   # or: just hooks / tox -e hooks
+just check                    # lint + typecheck + test
 
-# Fix linting issues automatically
-uv run ruff check --fix .
-
-# Run all configured hooks
-tox -e hooks
-# Or
-uv run prek run --all-files
+# Docs and housekeeping
+just docs                     # refresh management-command reference, build Sphinx preview, open it
+just clean                    # remove build and Python artifacts
 ```
 
-### Documentation
-```bash
-# Build Sphinx documentation and preview locally
-just docs
-```
-
-### Build & Clean
-```bash
-# Clean build artifacts
-just clean
-```
+CI (`.github/workflows/ci.yml`, manual `workflow_dispatch`) runs the `py3xx-django5x/6x` tox envs of its matrix,
+mypy, Ruff lint and format check, prek hooks, and `sphinx-build -W`. It does not run the
+`storage-sqlite` and `py313-django52-migrations` lanes; run those locally when they apply.
 
 ### Building & Publishing
+
 See `docs/development.rst` for the full release checklist, including version bumps, changelog updates, validation,
 artifact building, SBOM generation, publishing, and tagging.
-
-Quick command reference:
 
 Commands that publish artifacts or refs require explicit, in-conversation
 approval. Agents may run `uv build` and `just sbom` for validation without
@@ -122,11 +68,9 @@ approval; they may run `uv publish`, `git push`, or GitHub publication commands
 only when the user explicitly authorizes the exact action and target.
 
 ```bash
-# Build the package
-uv build
-
-# Upload to PyPI
-uv publish --token your_token
+uv build                      # build sdist and wheel
+just sbom                     # CycloneDX SBOM -> dist/django-indieweb-sbom.cdx.json
+uv publish --token your_token # upload to PyPI (approval required)
 ```
 
 ## Backlog Workflow
@@ -166,10 +110,8 @@ When finishing a backlog item:
 
 ## Key Dependencies
 
-- Django
-- django-braces
-- pytz
-- setuptools
+Runtime dependencies (see `pyproject.toml`): Django, mf2py, beautifulsoup4, soupsieve, httpx, nh3, filetype,
+cryptography.
 
 ## Testing Guidelines
 
@@ -182,8 +124,10 @@ When finishing a backlog item:
 - **Test location**: New behaviors need coverage under `tests/` with `test_*.py`; mirror module paths for discoverability
 - **Coverage**: Tests run with coverage for the `indieweb` package and enforce the documented `fail_under` gate in
   `pyproject.toml`
-- **Database**: Reuse enabled for faster tests; reset or mark transactional tests if you change schema
-- **Migrations**: Disabled during tests
+- **Database**: `--reuse-db` is enabled for faster tests; reset or mark transactional tests if you change schema
+- **Migrations**: Disabled during tests (`--no-migrations`); `tox -e py313-django52-migrations` exercises them
+- **Concurrency tests**: Two-connection tests need file SQLite or disposable PostgreSQL and are skipped on in-memory
+  SQLite; run `uv run tox -e storage-sqlite` (or the opt-in `storage-postgres` lane) for them
 - **Django settings**: `tests.settings`
 - **Regression tests**: For regression proofs, add focused tests near the bug; prefer fixtures over inline setup to avoid duplication
 - **Fast iteration**: Use `pytest -k "keyword"` or `just test-one path::node` for quick feedback
@@ -196,7 +140,7 @@ When finishing a backlog item:
   - Use pipe notation `|` instead of `Optional[]` (e.g., `str | None` instead of `Optional[str]`)
   - Use `from typing import Any` when needed, but prefer built-in types
 - **Formatting**: Ruff for linting and formatting with 119 character line length
-- **Imports**: Follow Ruff rules (`E,W,F,I,B,UP,DJ`); avoid unused symbols and dead code
+- **Imports**: Follow Ruff rules (`E,W,F,I,B,C90,UP,DJ`); avoid unused symbols and dead code
 - **Naming conventions**:
   - Modules/files: `snake_case`
   - Classes: `PascalCase`
@@ -205,15 +149,9 @@ When finishing a backlog item:
 - **Django boundaries**: Keep app boundaries clean
   - Views/handlers in `indieweb`
   - Templates in `templates/indieweb/`
-  - Static assets under `static/indieweb/`
-- **prek hooks** for:
-  - Trailing whitespace
-  - End of file fixing
-  - YAML/TOML validation
-  - Python upgrades (3.11+)
-  - Django upgrades (4.1+)
-  - Ruff linting and formatting
-  - djhtml for template formatting
+  - Static assets under `src/indieweb/static/` (`css/`, `js/`, `img/`; currently not namespaced)
+- **prek hooks**: trailing whitespace, end-of-file, YAML/TOML checks, large-file check, pyupgrade (`--py311-plus`),
+  django-upgrade (target 4.1), Ruff lint and format, djhtml for templates
 
 ## Commit & Pull Request Guidelines
 
@@ -289,7 +227,7 @@ Always verify these before considering any implementation complete.
 - **Never commit secrets**: Never commit secrets or tokens; rely on environment variables for client IDs, tokens, and target URLs
 - **Input validation**: When adding new endpoints or handlers, validate input early
 - **Clear interfaces**: Keep external HTTP calls behind clear, typed interfaces (see `indieweb` client patterns)
-- **Migrations**: Migrations live under `indieweb/migrations/`; run and check them in tests if schema changes occur
+- **Migrations**: Migrations live under `src/indieweb/migrations/`; run and check them in tests if schema changes occur
 
 ## Notes
 
