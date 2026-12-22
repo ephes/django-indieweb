@@ -83,3 +83,15 @@ def test_published_names_keep_their_import_path(module_name: str, names: str) ->
 def test_published_modules_keep_their_logger(module_name: str) -> None:
     # Hosts configure and filter these logger names.
     assert import_module(module_name).logger.name == module_name
+
+
+@pytest.mark.parametrize(
+    ("module_name", "logger_name"),
+    [
+        ("indieweb.body_limit", "indieweb.views"),
+        ("indieweb.indieauth", "indieweb.views"),
+        ("indieweb.micropub_media", "indieweb.views"),
+    ],
+)
+def test_moved_code_logs_under_its_old_name(module_name: str, logger_name: str) -> None:
+    assert import_module(module_name).logger.name == logger_name

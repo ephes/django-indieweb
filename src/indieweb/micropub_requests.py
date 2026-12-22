@@ -370,7 +370,9 @@ def _is_photo_object(value: Any, request: HttpRequest) -> bool:
 
 def has_invalid_url_property(properties: dict[str, Any], request: HttpRequest) -> bool:
     """Return whether URL-typed properties contain non-HTTP(S) values."""
-    for name in MICROPUB_URL_CREATE_PROPERTIES & properties.keys():
+    for name in MICROPUB_URL_CREATE_PROPERTIES:
+        if name not in properties:
+            continue
         values = properties[name]
         if not isinstance(values, list):
             return True
