@@ -75,7 +75,12 @@ def _walk_items(items: list[Any]) -> Iterator[tuple[dict[str, Any], bool]]:
 def find_mentioning_entry(
     parsed: dict[str, Any], target_url: str, *, linking_content: frozenset[str] | None = None
 ) -> dict[str, Any] | None:
-    """Return the first h-entry that mentions the target, or else the first h-entry at all."""
+    """Return the first h-entry that mentions the target, or else the first h-entry at all.
+
+    For a fetched document pass the ``linking_content`` of its isolated
+    analysis. Without it the embedded HTML is parsed in this process, which is
+    only acceptable for trusted HTML.
+    """
     items = parsed.get("items", [])
     for item, _ in _walk_items(items):
         if "h-entry" in item.get("type", []) and _entry_mentions_target(item, target_url, linking_content):

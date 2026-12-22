@@ -14,8 +14,9 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   path through URL check, policy, authority and handler errors.
 - `processors.py` keeps fetching, verdicts and storage. URL spellings moved to
   `webmention_urls.py`, and reading an entry, its author, date and replies to
-  `webmention_microformats.py`, with one tree walk instead of four. The unused
-  plain-text link check is gone.
+  `webmention_microformats.py`, with one implementation of the bounded tree walk
+  instead of four; every search keeps its own item budget. The unused plain-text
+  link check is gone.
 - `websub.py` keeps publishing, subscriptions, leases and retention. Receiving a
   delivery, from the size check to the host hook, moved to `websub_delivery.py`;
   `websub_common.py` holds what both need. Loading the two host callables and
@@ -28,7 +29,8 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   sending.
 - Order, rules and what stays as it is: `specs/2026-12-22_module_boundaries.md`.
 - Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W`, the
-  affected test files, and a comparison of old and new code on generated input.
+  affected test files, `uv run pytest` once at the end, and a comparison of old
+  and new code on generated input.
 - Documentation: API reference in `docs/indieweb.rst`, one reference in
   `docs/micropub.rst`. Changelog: added an Unreleased entry.
 

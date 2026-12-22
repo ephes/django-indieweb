@@ -46,7 +46,7 @@ own. All of them are done.
    validation in `micropub_requests.py`, shared by both Micropub views. Update,
    delete and undelete take one path.
 3. Webmention URL spellings in `webmention_urls.py`, microformats reading in
-   `webmention_microformats.py`, with one tree walk.
+   `webmention_microformats.py`, with one implementation of the bounded tree walk.
 4. One outbound client factory, `http_client.new_outbound_client`, and one
    reader each for positive integers and time budgets in `number_settings.py`.
 5. Receiving WebSub deliveries in `websub_delivery.py`. Publishing,
