@@ -1092,9 +1092,9 @@ trust for the Webmention source; it does not directly verify every nested
 response embedded inside that source.
 
 Display/query support exposes verified child responses as inline responses under
-their parent reply Webmention. ``show_webmentions`` continues querying verified
-top-level ``Webmention`` rows by exact ``target_url`` and loads verified children
-of candidate reply parents from the same statement snapshot. Top-level Webmentions with a
+their parent reply Webmention. ``show_webmentions`` queries the verified
+top-level ``Webmention`` rows of the page (see `Target URL Matching`_) and loads
+verified children of candidate reply parents from the same statement snapshot. Top-level Webmentions with a
 ``published`` timestamp appear newest first, followed by those without one.
 Within a tie (including missing timestamps), newer ``created`` timestamps come
 first, then lower primary keys. Child responses render under their parent
@@ -1135,9 +1135,13 @@ When receiving a Webmention, django-indieweb fetches the source page and
 verifies that it links to the submitted ``target`` URL before marking the
 Webmention as verified. Target verification parses HTML ``href`` attributes
 from the source page and compares them with a conservative canonical URL
-matching policy. The stored ``Webmention.source_url`` and
-``Webmention.target_url`` remain the submitted values; canonicalization is
-used only while matching.
+matching policy.
+
+The stored ``Webmention.source_url`` and ``Webmention.target_url`` are the
+submitted values in a storage form that keeps repeat submissions on one row:
+scheme, host and percent escapes are lowercased, the host is IDNA-encoded, a
+default port is dropped and an empty path becomes ``/``. Everything else,
+including a fragment, is stored as submitted.
 
 The same matching policy is also used when parsing microformats2 target
 properties such as ``u-in-reply-to``, ``u-like-of``, and ``u-repost-of``, so
@@ -1149,6 +1153,10 @@ Supported matching variants:
 * URL fragments are ignored, so ``https://mysite.com/post#comments`` matches
   ``https://mysite.com/post``.
 * URL scheme and host case are ignored, while path case remains significant.
+  The Unicode and the IDNA form of a host are equivalent.
+* The case of percent escapes in the path is ignored, and a literal non-ASCII
+  character matches its UTF-8 escape: ``/f%C3%BCr``, ``/f%c3%bcr`` and
+  ``/für`` are one path.
 * A leading ``www.`` hostname is treated as equivalent to the bare hostname.
 * One trailing slash on non-root paths is treated as equivalent.
 * Distinct query keys are compared independent of order. Values for each
@@ -1177,6 +1185,18 @@ Webmention endpoint's domain check before processing begins. Userinfo and
 explicit ports, if present, must match exactly; default ports are not
 normalized away.
 
+``show_webmentions``, ``webmention_count`` and ``prepare_webmention_counts``
+find the mentions of a page under every spelling a sender may have used: with
+or without a fragment, ``www.``, one trailing slash, and with any of the
+percent-escape forms above. ``http`` and ``https`` are equivalent here as well.
+Path case, explicit ports and the query string, including the order of its
+keys, stay significant, so a target with an added ``?utm_source=...`` belongs
+to a different address. If one source sent several spellings of the same page,
+only the verified row that changed last is shown and counted. If one of the
+rows is marked as spam, the source is not shown on that page at all. Pending
+and failed rows do not hide a verified one, because anybody can submit a
+spelling that the source does not link.
+
 HTTP Redirects
 ==============
 
@@ -1192,8 +1212,8 @@ the terminal response and reads its body under any configured byte limit
 and total timeout.
 
 Receive-side source fetches follow redirects before validating the source
-document. The submitted ``Webmention.source_url`` and ``Webmention.target_url``
-are preserved exactly as submitted, but the final fetched source URL is used as
+document. The stored ``Webmention.source_url`` and ``Webmention.target_url``
+do not change through a redirect, but the final fetched source URL is used as
 the microformats2 parsing base URL. This means relative author and photo URLs
 from a redirected source page resolve against the page that actually returned
 the HTML.
@@ -1303,6 +1323,10 @@ authorship fallback chain:
 * If an explicit URL-valued author reference has no matching ``h-card``, the
   resolved author URL is stored as both the author URL and display name for
   backwards compatibility.
+
+Author URLs and photo URLs longer than 200 characters are dropped and longer
+author names are cut to 200 characters, on Webmentions and nested responses, so
+one overlong value does not keep a mention from being stored.
 
 Relative author URLs and photo URLs resolve against the final fetched source
 URL, not the originally submitted source URL when redirects occurred. If the
@@ -1827,7 +1851,7 @@ in the same template context as the existing count tags:
     {% endfor %}
 
 The helper is also callable from Python. Preparation uses one query selecting
-only URL, type and status scalars, then counts exact strings in Python. All
+only URL, type and status scalars, then counts in Python. All
 subsequent counts for prepared URLs use zero queries, including absent URLs
 and types. Counts remain integers for verified top-level mentions only. URLs
 outside the prepared page use the same counting path in a single query.
@@ -1835,14 +1859,18 @@ Existing context values with an incompatible shape are ignored. The mapping
 is a request-local snapshot: prepare it again after writes rather than caching
 it across requests.
 
-Both prepared and standalone counts compare URL, type and verified status
-exactly, independent of database collation on SQLite and PostgreSQL. Case,
-accents, Unicode composition and trailing spaces are not normalized. On upgrade,
+Both prepared and standalone counts compare type and verified status exactly
+and URLs by the spellings in `Target URL Matching`_, independent of database
+collation on SQLite and PostgreSQL. Path case, accents, Unicode composition and
+trailing spaces are not normalized. On upgrade,
 hosts using a permissive collation may see smaller counts where distinct strings
 previously compared equal. SQL filtering only selects candidate rows; no SQL
-GROUP BY or collation-specific fallback is used. This reads one small tuple per
+GROUP BY is used. This reads one small tuple per
 candidate mention rather than one aggregate per type, without loading model
 instances or ingestion payloads. Supply only the current page's target URLs.
+Because a stored fragment is ignored, the query cannot use the index on
+``target_url`` and scans the stored mentions once (about 6 ms for 20,000 rows
+on PostgreSQL 17). Use the page-level helper on list pages.
 
 ``show_webmentions`` defers parent ``spam_check_result``, ``status_token``,
 ``vouch_url``, ``verified_at``, ``vouch_verified_at`` and ``last_received_at``,
@@ -1854,10 +1882,10 @@ parents, and Python checks the parent's exact type before displaying children.
 The result is consumed in chunks
 of 100 without a QuerySet result cache; the final model lists still scale with
 the displayed parents and children. All verified direct-source identities for
-the exact target share that statement snapshot with parents and children, so a concurrent moderation
+the page share that statement snapshot with parents and children, so a concurrent moderation
 commit cannot mix generations during duplicate suppression. SQL equality only
-selects candidates: URL, status and requested mention-type strings are compared
-exactly in Python before display preparation, even with case-insensitive database
+selects candidates: URL spelling, status and requested mention type are checked
+again in Python before display preparation, even with case-insensitive database
 collations. Parent ordering uses primary key as a stable tie-breaker. Nested
 ordering and duplicate suppression follow the rendering rules above. Custom
 templates receive model instances. The tag resolves the read database once for

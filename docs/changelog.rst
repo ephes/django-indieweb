@@ -6,6 +6,37 @@ Changelog
 Unreleased
 ----------
 
+* Micropub multipart creates now store files sent as ``photo[]``. A file in any
+  other field, such as ``audio`` or ``video``, is refused with ``400``; it used
+  to be dropped while the request still succeeded.
+
+* Accept ``{"value": url, "alt": text}`` for ``photo`` in Micropub JSON creates
+  and updates. The object reaches the handler unchanged, so custom handlers
+  must accept strings and objects in ``photo``.
+
+* Accept media uploads declared as ``audio/mp3`` or ``audio/x-m4a``, and make
+  the allowed types ``audio/webm`` and ``video/ogg`` work.
+
+* Show and count verified Webmentions whose target was sent in another spelling
+  of the page address: percent-escape case, literal non-ASCII characters, a
+  fragment, a trailing slash, ``www.`` or ``http`` instead of ``https``.
+  Existing rows are found without a data change. One source counts once per
+  page, and not at all if one of its rows for the page is marked as spam.
+
+* Verify queued Webmentions for targets with non-ASCII characters in the path or
+  host. The stored target never matched the link on the source page.
+
+* Store Webmentions whose author name, URL or photo URL exceeds 200 characters.
+  Names are cut and URLs dropped; PostgreSQL used to refuse the whole mention,
+  which then stayed pending.
+
+* Outbound protocol requests keep the system's address order and try up to three
+  checked addresses when a connection cannot be established, so a host with an
+  unreachable IPv6 or IPv4 address no longer fails at random.
+
+* Accept an IndieAuth ``state`` of up to 1024 instead of 32 characters. **This
+  release needs a migration** (``0034_auth_state_length``).
+
 * Raise the development constraint for filelock to 4.3.0 and lock 4.5.2
   to address 30 Dependabot alerts. Runtime dependencies are unchanged.
 

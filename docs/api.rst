@@ -265,7 +265,7 @@ Initiates the authorization flow.
 
 - ``client_id`` - The client application's URL
 - ``redirect_uri`` - Where to redirect after authorization
-- ``state`` - Random string to prevent CSRF attacks
+- ``state`` - Random string to prevent CSRF attacks, at most 1024 characters
 - ``me`` - The user's profile URL
 
 ``client_id`` must be an absolute ``http``/``https`` URL with no userinfo and
@@ -716,7 +716,8 @@ Creates a new post using the configured content handler.
 - ``start`` - Event start value forwarded unchanged to the handler
 - ``end`` - Event end value forwarded unchanged to the handler
 - ``url`` - Event URL forwarded unchanged to the handler
-- ``photo`` - Photo URL(s), or uploaded photo files on multipart create requests
+- ``photo`` - Photo URL(s), in JSON also ``{"value": url, "alt": text}``, or
+  uploaded photo files on multipart create requests
 - ``audio`` - Audio URL(s)
 - ``video`` - Video URL(s)
 - ``published`` - Publication date
@@ -774,7 +775,8 @@ backend using the same name generation, ``INDIEWEB_MEDIA_MAX_UPLOAD_BYTES``
 limit, ``INDIEWEB_MEDIA_ALLOWED_TYPES`` allowlist, and absolute URL building
 as the direct media endpoint. The created entry receives the resulting
 absolute media URL(s) as ``photo`` property values. URL-valued ``photo`` form
-fields are preserved and precede uploaded media URLs.
+fields are preserved and precede uploaded media URLs. ``photo[]`` works like
+``photo``; a file in any other field is refused with ``400``.
 
 This is still a create operation: it requires ``create`` (or the legacy
 ``post`` alias), not ``media``. The separate ``/indieweb/media/`` endpoint
@@ -1633,6 +1635,9 @@ All endpoints may return these error responses:
   the query by raising ``ValueError``.
 - Micropub media endpoint ``POST action=delete`` with a missing, empty,
   unknown, or hook-rejected ``url``.
+- Micropub multipart create with a file in a field other than ``photo`` or
+  ``photo[]``. The body is
+  ``invalid_request: file uploads are only supported for photo``.
 - Micropub media endpoint upload requests that are not ``multipart/form-data``
   or do not include a ``file`` part.
 

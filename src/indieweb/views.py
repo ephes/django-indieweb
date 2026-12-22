@@ -400,7 +400,15 @@ DEFAULT_MICROPUB_MEDIA_ALLOWED_TYPES = (
     "video/webm",
 )
 MICROPUB_MEDIA_TYPE_ALIASES = {
+    "audio/mp3": "audio/mpeg",
+    "audio/x-m4a": "audio/mp4",
     "audio/x-wav": "audio/wav",
+}
+# WebM and Ogg hold audio or video in one container, and the signature only
+# names the container. Per declared type: the type sniffing reports for it.
+MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES = {
+    "audio/webm": "video/webm",
+    "video/ogg": "audio/ogg",
 }
 MICROPUB_MEDIA_TYPE_EXTENSIONS = {
     "image/jpeg": (".jpg", ".jpeg"),
@@ -457,6 +465,10 @@ class _ValidatedMicropubMediaUpload:
 
 class _MicropubInvalidProperties(ValueError):
     """A microformats2 JSON create whose ``properties`` value is not an object."""
+
+
+class _MicropubUnsupportedFileField(ValueError):
+    """A multipart create with a file in a field that cannot be stored."""
 
 
 class _MicropubMediaUploadError(Exception):
@@ -614,19 +626,20 @@ def _validate_micropub_media_upload(upload: UploadedFile) -> _ValidatedMicropubM
     declared_content_type = _canonical_upload_content_type(upload.content_type)
     if not sniffed_content_type or not declared_content_type:
         raise _MicropubMediaUploadError(415)
-    if sniffed_content_type != declared_content_type:
+    expected_content_type = MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES.get(declared_content_type, declared_content_type)
+    if sniffed_content_type != expected_content_type:
         raise _MicropubMediaUploadError(415)
-    if sniffed_content_type not in MICROPUB_MEDIA_TYPE_EXTENSIONS:
+    if declared_content_type not in MICROPUB_MEDIA_TYPE_EXTENSIONS:
         raise _MicropubMediaUploadError(415)
     submitted_suffix = PurePath(upload.name or "").suffix.lower()
-    if submitted_suffix and submitted_suffix not in MICROPUB_MEDIA_TYPE_EXTENSIONS[sniffed_content_type]:
+    if submitted_suffix and submitted_suffix not in MICROPUB_MEDIA_TYPE_EXTENSIONS[declared_content_type]:
         raise _MicropubMediaUploadError(415)
-    if not _upload_type_allowed(sniffed_content_type):
+    if not _upload_type_allowed(declared_content_type):
         raise _MicropubMediaUploadError(415)
     return _ValidatedMicropubMediaUpload(
         upload=upload,
-        content_type=sniffed_content_type,
-        suffix=MICROPUB_MEDIA_TYPE_PREFERRED_SUFFIX[sniffed_content_type],
+        content_type=declared_content_type,
+        suffix=MICROPUB_MEDIA_TYPE_PREFERRED_SUFFIX[declared_content_type],
     )
 
 
@@ -2626,7 +2639,13 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         return properties
 
     def _parse_form_request(self, request: HttpRequest) -> dict[str, Any]:
-        """Parse form-encoded Micropub request."""
+        """Parse form-encoded Micropub request.
+
+        Raises ``_MicropubUnsupportedFileField`` before anything is stored when
+        a file arrives outside ``photo``, so a file is never dropped silently.
+        """
+        if any(self._normalized_property_name(name) != "photo" for name in request.FILES):
+            raise _MicropubUnsupportedFileField("Micropub file uploads are only supported for photo")
         properties = {}
 
         # Simple properties (including category which can be comma-separated)
@@ -2639,7 +2658,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             if list_props:
                 properties.update(list_props)
 
-        photo_uploads = request.FILES.getlist("photo")
+        photo_uploads = [*request.FILES.getlist("photo"), *request.FILES.getlist("photo[]")]
         for media_url in _store_micropub_media_uploads(
             request, photo_uploads, owned_names=getattr(self, "_create_upload_names", None)
         ):
@@ -2887,6 +2906,15 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             return self._absolute_url_is_same_request_host(request, value)
         return True
 
+    def _valid_photo_object(self, value: Any, request: HttpRequest) -> bool:
+        """Return whether ``value`` is a photo with alternative text: ``{"value": url, "alt": text}``."""
+        return (
+            isinstance(value, dict)
+            and set(value) <= {"value", "alt"}
+            and self._valid_http_url(value.get("value"), request)
+            and isinstance(value.get("alt", ""), str)
+        )
+
     def _properties_have_invalid_url_property(self, request: HttpRequest, properties: dict[str, Any]) -> bool:
         """Return whether URL-typed create properties contain non-HTTP(S) values."""
         for property_name in MICROPUB_URL_CREATE_PROPERTIES:
@@ -2897,7 +2925,11 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
                 return True
             if not values:
                 continue
-            if any(not self._valid_http_url(value, request) for value in values):
+            for value in values:
+                if self._valid_http_url(value, request):
+                    continue
+                if property_name == "photo" and self._valid_photo_object(value, request):
+                    continue
                 return True
         return False
 
@@ -2948,11 +2980,13 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         return True
 
     def _create_parse_error_response(
-        self, exc: _MicropubMediaUploadError | _MicropubInvalidProperties
+        self, exc: _MicropubMediaUploadError | _MicropubInvalidProperties | _MicropubUnsupportedFileField
     ) -> HttpResponse:
         """Map a create-request parsing failure to its error response."""
         if isinstance(exc, _MicropubMediaUploadError):
             return _micropub_media_upload_error_response(exc)
+        if isinstance(exc, _MicropubUnsupportedFileField):
+            return HttpResponse("invalid_request: file uploads are only supported for photo", status=400)
         return self._invalid_request()
 
     def _create_properties_valid(self, request: HttpRequest, properties: dict[str, Any]) -> bool:
@@ -3286,7 +3320,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             # Parse properties from request
             try:
                 properties = self.parse_request_data(request)
-            except (_MicropubMediaUploadError, _MicropubInvalidProperties) as exc:
+            except (_MicropubMediaUploadError, _MicropubInvalidProperties, _MicropubUnsupportedFileField) as exc:
                 return self._create_parse_error_response(exc)
             if not self._create_properties_valid(request, properties):
                 return self._invalid_request()

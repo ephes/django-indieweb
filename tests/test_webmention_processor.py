@@ -3499,3 +3499,44 @@ def test_extract_published_drops_naive_instant_unrepresentable_in_default_zone()
 
     assert dropped is None
     assert kept is not None and kept.tzinfo is None and kept.isoformat() == "2026-05-01T10:00:00"
+
+
+@pytest.mark.django_db
+def test_overlong_author_data_does_not_block_the_webmention():
+    """PostgreSQL refuses values beyond the column length; SQLite would store them."""
+    target = "https://mysite.com/post"
+    long_url = "https://cdn.example/avatar.jpg?signature=" + "a" * 200
+    author = (
+        f'<div class="p-author h-card"><a class="u-url" href="{long_url}">me</a>'
+        f'<img class="u-photo" src="{long_url}" alt=""><span class="p-name">{"N" * 201}</span></div>'
+    )
+    html = (
+        f'<article class="h-entry">{author}<a class="u-in-reply-to" href="{target}">post</a>'
+        '<p class="e-content">Parent</p>'
+        f'<article class="h-entry">{author}<a class="u-url" href="https://child.example/1">c</a>'
+        "</article></article>"
+    )
+    with _make_test_http_client(lambda request: _source_response(status_code=200, text=html)) as client:
+        webmention = WebmentionProcessor(client=client).process_webmention("https://source.example/reply", target)
+
+    webmention.refresh_from_db()
+    assert webmention.status == "verified"
+    [child] = webmention.nested_responses.all()
+    for row in (webmention, child):
+        assert (row.author_name, row.author_url, row.author_photo) == ("N" * 200, "", "")
+        for field_name in ("author_name", "author_url", "author_photo"):
+            assert len(getattr(row, field_name)) <= row._meta.get_field(field_name).max_length
+
+
+@pytest.mark.django_db
+def test_author_data_at_the_column_length_is_kept():
+    target = "https://mysite.com/post"
+    photo = "https://cdn.example/" + "a" * 180
+    html = (
+        f'<article class="h-entry"><div class="p-author h-card"><img class="u-photo" src="{photo}" alt="">'
+        f'<span class="p-name">{"N" * 200}</span></div><a class="u-in-reply-to" href="{target}">post</a></article>'
+    )
+    with _make_test_http_client(lambda request: _source_response(status_code=200, text=html)) as client:
+        webmention = WebmentionProcessor(client=client).process_webmention("https://source.example/reply", target)
+
+    assert (webmention.author_name, webmention.author_photo) == ("N" * 200, photo)

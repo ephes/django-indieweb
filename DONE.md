@@ -2,6 +2,29 @@
 
 Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but include validation and documentation/changelog notes so future contributors can understand what changed.
 
+## 2026-12-22
+
+### Fix Micropub uploads, Webmention display, delivery and long IndieAuth states
+
+- Micropub: `photo[]` file parts are stored, files in other fields are refused
+  before storage, `photo` accepts `{"value", "alt"}` objects, and four common
+  audio/video type names pass the upload check.
+- Webmention: display and counts find every spelling of the page address that
+  target verification accepts, plus `http`/`https`. Matching ignores percent
+  escape case and IDNA form, so queued mentions of non-ASCII targets verify.
+  Overlong author data is cut or dropped instead of blocking the row on
+  PostgreSQL.
+- Outbound HTTP keeps the resolver order and falls back to at most two more
+  checked addresses on connection errors.
+- IndieAuth `state` is stored with up to 1024 characters (migration
+  `0034_auth_state_length`).
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W` and the
+  affected test files passed on SQLite; the Webmention and authorization tests
+  also passed with real migrations on a disposable PostgreSQL 17.
+- Documentation: updated `docs/micropub.rst`, `docs/webmention.rst`,
+  `docs/api.rst`, `docs/indieauth.rst` and `docs/configuration.rst`.
+- Changelog: added Unreleased entries, including the migration note.
+
 ## 2026-12-12
 
 ### Update the development filelock constraint

@@ -1290,3 +1290,61 @@ class TestInMemoryHandler:
         assert restored.properties["content"] == [{"html": "<p>Edited</p>"}]
         restored.properties["content"].clear()
         assert handler.get_entry(url, None).properties["content"] == [{"html": "<p>Edited</p>"}]
+
+
+class TestMicropubPhotoObjects:
+    """Photos sent as ``{"value": url, "alt": text}`` (Micropub section 3.3.2)."""
+
+    @pytest.fixture
+    def handler(self, monkeypatch):
+        handler = InMemoryMicropubHandler()
+        monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: handler)
+        return handler
+
+    def _post(self, client, token, micropub_url, payload):
+        return client.post(
+            micropub_url,
+            data=json.dumps(payload),
+            content_type="application/json",
+            Authorization=f"Bearer {token.key}",
+        )
+
+    @pytest.mark.django_db
+    def test_create_and_update_forward_photo_with_alt_text(self, client, user, token, micropub_url, handler):
+        photo = {"value": "https://media.example/a.jpg", "alt": "A cat"}
+        token.scope = "create update"
+        token.save()
+        photos = [photo, "https://media.example/b.jpg"]
+
+        response = self._post(client, token, micropub_url, {"type": ["h-entry"], "properties": {"photo": photos}})
+
+        assert response.status_code == 201
+        url = urlparse(response["Location"]).path
+        assert handler.get_entry(url, user).properties["photo"] == photos
+
+        for operation in ("replace", "add"):
+            response = self._post(
+                client, token, micropub_url, {"action": "update", "url": url, operation: {"photo": [photo]}}
+            )
+            assert response.status_code == 204
+        assert handler.get_entry(url, user).properties["photo"] == [photo, photo]
+
+    @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        "properties",
+        [
+            {"photo": [{"value": "javascript:alert(1)", "alt": "x"}]},
+            {"photo": [{"value": "https://user:pass@media.example/a.jpg", "alt": "x"}]},
+            {"photo": [{"alt": "no address"}]},
+            {"photo": [{"value": ["https://media.example/a.jpg"]}]},
+            {"photo": [{"value": "https://media.example/a.jpg", "alt": ["list"]}]},
+            {"photo": [{"value": "https://media.example/a.jpg", "html": "javascript:alert(1)"}]},
+            {"video": [{"value": "https://media.example/a.mp4", "alt": "x"}]},
+            {"in-reply-to": [{"value": "https://media.example/a.jpg"}]},
+        ],
+    )
+    def test_create_rejects_other_objects(self, client, token, micropub_url, handler, properties):
+        response = self._post(client, token, micropub_url, {"type": ["h-entry"], "properties": properties})
+
+        assert response.status_code == 400
+        assert response.content == b"invalid_request"

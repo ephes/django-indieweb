@@ -128,7 +128,7 @@ class Auth(models.Model):
 
     key = models.CharField(max_length=AUTH_KEY_STORAGE_MAX_LENGTH, unique=True)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, related_name="indieweb_auth", on_delete=models.CASCADE)
-    state = models.CharField(max_length=32)
+    state = models.CharField(max_length=1024)
     client_id = models.CharField(max_length=512)
     redirect_uri = models.CharField(max_length=1024)
     # No scope is stored as "" (never NULL) so the unique grant identity below

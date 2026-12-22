@@ -18,13 +18,14 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
 from collections.abc import Iterator, Sequence
 from types import ModuleType
 from typing import Any
-from urllib.parse import ParseResult, parse_qsl, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import ParseResult, parse_qsl, quote, urlencode, urljoin, urlparse, urlunparse
 
 import mf2py
 from bs4 import BeautifulSoup, Tag
@@ -78,6 +79,13 @@ def _canonical_netloc_for_match(parsed: ParseResult) -> str | None:
         return None
 
     normalized_host = host.lower()
+    # The stored target carries the IDNA form, a source page may link the Unicode form.
+    # This codec maps the listed characters away, while browsers open another domain.
+    if not set(normalized_host) & set("ßς\u200c\u200d"):
+        try:
+            normalized_host = normalized_host.encode("idna").decode("ascii")
+        except UnicodeError:
+            pass
     if normalized_host.startswith("www."):
         normalized_host = normalized_host[4:]
     if ":" in normalized_host and not normalized_host.startswith("["):
@@ -91,6 +99,17 @@ def _canonical_netloc_for_match(parsed: ParseResult) -> str | None:
     if port is not None:
         netloc = f"{netloc}:{port}"
     return netloc
+
+
+def percent_encode_non_ascii(value: str) -> str:
+    """Return ``value`` with non-ASCII characters as UTF-8 escapes; everything else stays as it is."""
+    return re.sub(r"[^\x00-\x7f]+", lambda match: quote(match.group(0), errors="surrogatepass"), value)
+
+
+def _normalize_escapes_for_match(component: str) -> str:
+    """Return one form for ``%c3%bc``, ``%C3%BC`` and a literal ``ü``."""
+    encoded = percent_encode_non_ascii(component)
+    return re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).upper(), encoded)
 
 
 def _canonicalize_url_for_match(value: str) -> str:
@@ -111,6 +130,8 @@ def _canonicalize_url_for_match(value: str) -> str:
     path = parsed.path
     if path not in ("", "/") and path.endswith("/"):
         path = path[:-1]
+    path = _normalize_escapes_for_match(path)
+    params = _normalize_escapes_for_match(parsed.params)
 
     try:
         query_pairs = parse_qsl(parsed.query, keep_blank_values=True, errors="strict")
@@ -121,7 +142,7 @@ def _canonicalize_url_for_match(value: str) -> str:
     # Stable key-only sorting preserves the order of values for repeated keys.
     query = urlencode(sorted(query_pairs, key=lambda pair: pair[0]))
 
-    return urlunparse((scheme, netloc, path, parsed.params, query, ""))
+    return urlunparse((scheme, netloc, path, params, query, ""))
 
 
 def _is_absolute_url_for_match(value: str) -> bool:

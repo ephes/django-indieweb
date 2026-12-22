@@ -701,7 +701,9 @@ INDIEWEB_MEDIA_ALLOWED_TYPES
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 Iterable of MIME content types accepted by the Micropub media endpoint and by
-``photo`` file parts on multipart create requests.
+``photo`` file parts on multipart create requests. ``audio/mp3``,
+``audio/x-m4a`` and ``audio/x-wav`` count as ``audio/mpeg``, ``audio/mp4`` and
+``audio/wav``.
 
 **Default:** common image, audio, and video types:
 
@@ -727,7 +729,8 @@ Iterable of MIME content types accepted by the Micropub media endpoint and by
 
 Uploads are sniffed with the maintained ``filetype`` library before storage.
 django-indieweb compares the sniffed media type, the submitted part
-``Content-Type``, and the submitted filename suffix. Unknown formats,
+``Content-Type``, and the submitted filename suffix. WebM and Ogg signatures do
+not tell audio from video, so for them the submitted type decides. Unknown formats,
 declared/sniffed mismatches, and suffix mismatches are rejected with HTTP 415
 and body ``invalid_request`` before storage is called. Stored object names are
 unguessable keys under ``indieweb/media/`` and use a suffix derived from the
@@ -1930,7 +1933,8 @@ When set to a positive integer, repeat submissions of the same canonical
 to ``HTTP 200`` with the existing status URL in the ``Location`` header,
 skipping the synchronous fetch/parse/verify pipeline (or the queued
 enqueue). Canonicalization lowercases the scheme, IDNA-encodes the host,
-collapses default HTTP(S) ports, and normalizes an empty path to ``/``.
+collapses default HTTP(S) ports, lowercases percent escapes, and normalizes an
+empty path to ``/``.
 Independent from ``INDIEWEB_RATE_LIMITS``: the cooldown is keyed by the
 canonical pair, not the submitter's IP, so a single attacker who
 varies cosmetic URL forms cannot amplify a single POST into a full
@@ -2312,7 +2316,9 @@ and IP pinning are not applied to that client's requests. Production
 deployments should leave ``client`` unset so the package-managed client and
 SSRF safety checks apply. Package-managed pinned requests open a fresh
 connection for each request, so HTTPS verifies the requested hostname even
-when multiple origins share an IP address. When using a custom transport
+when multiple origins share an IP address. While no connection can be
+established, up to three addresses from the same checked DNS answer are tried,
+each within the connect timeout. When using a custom transport
 with the low-level pinning helpers, disable connection reuse or key it by
 both the logical origin and pinned destination. Treat the injection point as a test/integration
 escape hatch and review the source docstrings in

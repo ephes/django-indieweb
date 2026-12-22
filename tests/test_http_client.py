@@ -11,6 +11,7 @@ from indieweb.http_client import (
     UnsafeHTTPUrlError,
     WebmentionRedirectError,
     _blocked_ip_address,
+    default_address_resolver,
     disable_client_cookies,
     request_with_safe_redirects,
     request_with_webmention_redirects,
@@ -937,3 +938,119 @@ def test_resolves_each_allowed_redirect_hop_once(max_bytes):
     assert result.response.content == b"ok"
     assert lookups == [("first.example", 443), ("next.example", 443)]
     assert requests == list(addresses.items())
+
+
+def test_default_address_resolver_keeps_the_system_order(monkeypatch):
+    """The system lists usable address families first; a set would shuffle them."""
+    addresses = [f"2001:4860:4860::{i}" for i in range(1, 9)] + ["93.184.216.34"]
+    monkeypatch.setattr(
+        "indieweb.http_client.socket.getaddrinfo",
+        lambda host, port, type: [(0, type, 0, "", (address, port)) for address in [*addresses, addresses[0]]],
+    )
+
+    assert list(default_address_resolver("example.com", 443)) == addresses
+
+
+V6 = ("2001:4860:4860::8888", "2001:4860:4860::8844")
+V4 = ("93.184.216.34", "93.184.216.35")
+
+
+@pytest.mark.parametrize("max_bytes", [None, 100])
+def test_third_attempt_returns_to_the_resolver_order(max_bytes):
+    tried: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tried.append(request.url.host)
+        if len(tried) < 3:
+            raise httpx.ConnectError("unreachable", request=request)
+        return httpx.Response(200)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        request_with_safe_redirects(
+            client, "GET", "https://example.com/", resolver=lambda host, port: V6 + V4, max_bytes=max_bytes
+        )
+
+    assert tried == [V6[0], V4[0], V6[1]]
+
+
+@pytest.mark.parametrize("max_bytes", [None, 100])
+@pytest.mark.parametrize("error", [httpx.ConnectError, httpx.ConnectTimeout])
+@pytest.mark.parametrize("addresses", [V6 + V4, V4 + V6])
+def test_unreachable_address_family_falls_back_to_the_other(max_bytes, error, addresses):
+    tried: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tried.append(request.url.host)
+        if len(tried) == 1:
+            raise error("unreachable", request=request)
+        assert request.headers["host"] == "example.com"
+        assert request.extensions["sni_hostname"] == "example.com"
+        assert request.content == b"a=b"
+        return httpx.Response(200, text="ok")
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = request_with_safe_redirects(
+            client,
+            "POST",
+            "https://example.com/post",
+            resolver=lambda host, port: addresses,
+            max_bytes=max_bytes,
+            data={"a": "b"},
+        )
+
+    assert result.response.text == "ok"
+    assert result.final_url == "https://example.com/post"
+    assert tried == [addresses[0], addresses[2]]
+
+
+@pytest.mark.parametrize("max_bytes", [None, 100])
+def test_connection_attempts_are_bounded_and_the_error_surfaces(max_bytes):
+    tried: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tried.append(request.url.host)
+        raise httpx.ConnectError("unreachable", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, pytest.raises(httpx.ConnectError):
+        request_with_safe_redirects(
+            client,
+            "GET",
+            "https://example.com/post",
+            resolver=lambda host, port: [f"93.184.216.{i}" for i in range(1, 50)],
+            max_bytes=max_bytes,
+        )
+
+    assert tried == ["93.184.216.1", "93.184.216.2", "93.184.216.3"]
+
+
+@pytest.mark.parametrize("max_bytes", [None, 100])
+def test_request_is_not_repeated_after_the_connection_was_made(max_bytes):
+    tried: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tried.append(request.url.host)
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, pytest.raises(httpx.ReadTimeout):
+        request_with_safe_redirects(
+            client, "POST", "https://example.com/", resolver=lambda host, port: V6 + V4, max_bytes=max_bytes
+        )
+
+    assert tried == [V6[0]]
+
+
+def test_total_timeout_stops_further_connection_attempts(monkeypatch):
+    clock = _Clock(monkeypatch)
+    tried: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        tried.append(request.url.host)
+        clock.now += 5
+        raise httpx.ConnectTimeout("unreachable", request=request)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client, pytest.raises(HTTPTotalTimeoutExceeded):
+        request_with_safe_redirects(
+            client, "GET", "https://example.com/", resolver=lambda host, port: V6 + V4, total_timeout=4
+        )
+
+    assert tried == [V6[0]]

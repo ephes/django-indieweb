@@ -420,7 +420,8 @@ Common h-entry properties are supported:
 - ``like-of`` - URL this post likes
 - ``repost-of`` - URL this post reposts
 - ``rsvp`` - RSVP value for RSVP posts
-- ``photo`` - Photo URL(s), or uploaded photo files on multipart create requests
+- ``photo`` - Photo URL(s), in JSON also ``{"value": url, "alt": text}``, or
+  uploaded photo files on multipart create requests
 - ``audio`` - Audio URL(s)
 - ``video`` - Video URL(s)
 - ``published`` - Publication date
@@ -440,6 +441,11 @@ URL-valued create properties are validated before handler dispatch. ``photo``,
 ``audio``, ``video``, ``in-reply-to``, ``like-of``, ``repost-of``,
 ``bookmark-of``, and ``syndication`` must contain absolute HTTP(S) URLs in
 both form and JSON requests; invalid values return ``400 invalid_request``.
+A JSON ``photo`` value may instead be an object with alternative text,
+``{"value": "https://example.com/cat.jpg", "alt": "A cat"}``. Its ``value`` is
+validated like a plain URL, ``alt`` is optional and must be a string, other
+keys are rejected, and the handler receives the object unchanged. Handlers must therefore accept both
+strings and objects in ``photo``.
 Multipart ``photo`` file uploads are stored first and the generated local
 absolute media URLs are allowed through this same gate.
 
@@ -640,13 +646,15 @@ Use that URL as a later Micropub property value, for example:
      }'
 
 Multipart create requests sent directly to ``/indieweb/micropub/`` can also
-include ``photo`` file parts. These are create requests, so they require
+include ``photo`` or ``photo[]`` file parts. These are create requests, so they require
 ``create`` (or the legacy ``post`` alias), not ``media``. Each uploaded photo
 is validated and stored with the same policy as the direct media endpoint, and
 the resulting absolute media URL is appended to the entry's ``photo`` property
 before ``MicropubContentHandler.create_entry()`` is called. Existing
 HTTP(S)-valued ``photo`` form fields are preserved, so clients can send both
-referenced and uploaded photos in one create request:
+referenced and uploaded photos in one create request. A file in any other field,
+such as ``audio`` or ``video``, is refused with ``400`` before anything is
+stored; upload it to the media endpoint and send the returned URL instead:
 
 .. code:: bash
 
@@ -691,6 +699,12 @@ stores an unguessable key below ``indieweb/media/`` with a suffix derived from
 the validated media type. HTML, SVG, PHP-like filenames, and mismatched
 declared content are rejected before storage even when the configured allowlist
 is disabled.
+
+``audio/mp3`` and ``audio/x-m4a`` are treated as ``audio/mpeg`` and
+``audio/mp4``, and ``audio/x-wav`` as ``audio/wav``. The signature of a WebM or
+Ogg file does not tell audio from video, so a declared ``audio/webm`` or
+``video/ogg`` is accepted for these containers and is the type the allowlist
+is applied to.
 
 Set media limits to ``None`` only when your web server, CDN, storage backend,
 or application enforces equivalent limits. If you broaden accepted media
@@ -1400,7 +1414,7 @@ The Micropub endpoint returns the following HTTP status codes:
   entry's URL did not change (delete always returns this on success)
 - ``400 Bad Request`` - Invalid request data: the configured handler raised
   on entry creation; a create request submitted server-managed ``uid`` or
-  ``author`` properties; an action request had an unknown ``url`` (handler
+  ``author`` properties, or a file in a field other than ``photo``; an action request had an unknown ``url`` (handler
   raised ``ValueError``), missing ``url``, malformed JSON, a non-object
   JSON body, or — for ``action=update`` — a non-JSON body, an empty update
   payload (no ``replace``/``add``/``delete``), a non-array operation value,

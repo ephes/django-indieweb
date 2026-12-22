@@ -16,8 +16,9 @@ from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urldefrag, urljoin, urlparse, urlunparse
+from urllib.parse import urldefrag, urljoin, urlparse, urlsplit, urlunparse, urlunsplit
 
 import httpx
 from django.conf import settings
@@ -58,6 +59,7 @@ from .webmention_parse_worker import (
     content_html_digest,
     extract_entry_content,
     first_property_value,
+    percent_encode_non_ascii,
 )
 
 if TYPE_CHECKING:
@@ -102,6 +104,8 @@ def _notify_webmention_received(sender: type, webmention: Webmention, source_url
 
 
 MAX_NESTED_RESPONSE_IDENTITY_LENGTH = 500
+AUTHOR_NAME_MAX_LENGTH = cast(int, Webmention._meta.get_field("author_name").max_length)
+AUTHOR_URL_MAX_LENGTH = cast(int, Webmention._meta.get_field("author_url").max_length)
 _NESTED_RESPONSE_URL_FIELDS = ("identity", "response_url", "author_url", "author_photo")
 DEFAULT_WEBMENTION_FETCH_MAX_BYTES = 1024 * 1024
 DEFAULT_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS = 15.0
@@ -309,6 +313,65 @@ def canonicalize_webmention_storage_url(value: str) -> str:
     params = lower_percent(parsed.params)
     fragment = lower_percent(parsed.fragment)
     return urlunparse((scheme, netloc, path, params, query, fragment))
+
+
+def webmention_target_spellings(page_url: str) -> set[str]:
+    """Return the fragment-free target URLs under which mentions of ``page_url`` may be stored.
+
+    A sender chooses how it writes the target, and storage keeps most of that
+    (see :func:`canonicalize_webmention_storage_url`). The variants cover what
+    target verification accepts for one page: ``www.``, one trailing slash and
+    the spelling of percent escapes. ``http`` and ``https`` are equivalent as
+    well, because the endpoint accepts both for the local host. Path case and
+    the query string, including the order of its keys, stay significant.
+    """
+    page = page_url.partition("#")[0]
+    spellings = {page}
+    try:
+        parts = urlsplit(canonicalize_webmention_storage_url(page))
+    except ValueError:
+        return spellings
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return spellings
+
+    bare_netloc = parts.netloc.removeprefix("www.")
+    bare_path = parts.path.removesuffix("/")
+    variants = product(
+        ("http", "https"),
+        (bare_netloc, f"www.{bare_netloc}"),
+        (path + slash for path in _escape_spellings(bare_path) for slash in ("", "/")),
+        _escape_spellings(parts.query),
+    )
+    spellings.update(urlunsplit((*variant, "")) for variant in variants)
+    return spellings
+
+
+def _escape_spellings(component: str) -> tuple[str, str, str, str]:
+    """Return ``component`` unchanged, with lowercase and uppercase escapes, and with readable non-ASCII text."""
+
+    def readable(match: re.Match[str]) -> str:
+        try:
+            return bytes.fromhex(match.group(0).replace("%", "")).decode("utf-8")
+        except UnicodeDecodeError:
+            return match.group(0)
+
+    encoded = percent_encode_non_ascii(component)
+    lower = re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).lower(), encoded)
+    upper = re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).upper(), encoded)
+    return component, lower, upper, re.sub(r"(?:%[89a-f][0-9a-f])+", readable, lower)
+
+
+def _author_fields(author: Mapping[str, str]) -> dict[str, str]:
+    """Return parsed author data as model fields that fit their columns.
+
+    PostgreSQL refuses an overlong value, which would keep the whole
+    Webmention from being stored. A cut-off URL is useless, so it is dropped.
+    """
+    fields = {"author_name": author.get("name", "")[:AUTHOR_NAME_MAX_LENGTH]}
+    for field_name, key in (("author_url", "url"), ("author_photo", "photo")):
+        url = sanitize_remote_webmention_url(author.get(key, ""))
+        fields[field_name] = url if len(url) <= AUTHOR_URL_MAX_LENGTH else ""
+    return fields
 
 
 def _strip_plain_text_url_punctuation(value: str) -> str:
@@ -1004,9 +1067,8 @@ class WebmentionProcessor:
             webmention.author_photo = sanitize_remote_webmention_url(local_profile.photo_url)
         else:
             # Use parsed data
-            webmention.author_name = author.get("name", "")
-            webmention.author_url = sanitize_remote_webmention_url(author.get("url", ""))
-            webmention.author_photo = sanitize_remote_webmention_url(author.get("photo", ""))
+            for field_name, value in _author_fields(author).items():
+                setattr(webmention, field_name, value)
 
         # Extract content
         content_data = self._extract_content(h_entry)
@@ -1159,9 +1221,7 @@ class WebmentionProcessor:
                 {
                     "identity": identity,
                     "response_url": response_url,
-                    "author_name": author.get("name", ""),
-                    "author_url": sanitize_remote_webmention_url(author.get("url", "")),
-                    "author_photo": sanitize_remote_webmention_url(author.get("photo", "")),
+                    **_author_fields(author),
                     "content": content.get("text", ""),
                     "content_html": self._sanitized_content_html(content.get("html", ""), analysis),
                     "published": self._extract_published(nested_entry),

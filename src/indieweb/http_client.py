@@ -6,6 +6,7 @@ import ipaddress
 import socket
 import time
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -21,6 +22,8 @@ SAFE_HTTP_DEFAULT_TIMEOUT = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool
 # Owned clients use HTTP/1.1. Disable keep-alive so origins sharing a pinned
 # IP cannot reuse a connection authenticated for a different hostname.
 SAFE_HTTP_DEFAULT_LIMITS = httpx.Limits(max_connections=10, max_keepalive_connections=0)
+# Addresses tried per request while connecting fails; each may use up the connect timeout.
+SAFE_HTTP_MAX_CONNECT_ADDRESSES = 3
 DEFAULT_OUTBOUND_USER_AGENT = "django-indieweb/1.0"
 
 
@@ -108,9 +111,9 @@ class RedirectedResponse:
 
 
 def default_address_resolver(host: str, port: int) -> Iterable[str]:
-    """Resolve ``host`` for outbound safety checks."""
+    """Resolve ``host`` for outbound safety checks, in the system's order of preference."""
     results = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    return {str(result[4][0]) for result in results}
+    return list(dict.fromkeys(str(result[4][0]) for result in results))
 
 
 def _canonical_host(host: str) -> str:
@@ -238,6 +241,16 @@ def resolve_safe_http_url(url: str, *, resolver: AddressResolver) -> tuple[str, 
     the returned IP cannot be tricked by a second DNS lookup that returns a
     different (blocked) address.
     """
+    host, port, addresses = _resolve_safe_addresses(url, resolver=resolver)
+    return host, port, addresses[0]
+
+
+def _resolve_safe_addresses(url: str, *, resolver: AddressResolver) -> tuple[str, int, tuple[str, ...]]:
+    """Return ``(host, port, addresses)`` for ``url`` after checking every address.
+
+    The addresses keep the resolver's order; a URL with an IP literal yields
+    just that literal. See :func:`resolve_safe_http_url`.
+    """
     host, port = _validate_parsed_http_url(url)
     host_is_ip_literal = True
     try:
@@ -247,7 +260,7 @@ def resolve_safe_http_url(url: str, *, resolver: AddressResolver) -> tuple[str, 
     if host_is_ip_literal:
         if _blocked_ip_address(host):
             raise UnsafeHTTPUrlError(f"URL host is a blocked address: {host}")
-        return host, port, host
+        return host, port, (host,)
     try:
         addresses = tuple(resolver(host, port))
     except OSError as exc:
@@ -257,7 +270,7 @@ def resolve_safe_http_url(url: str, *, resolver: AddressResolver) -> tuple[str, 
     for address in addresses:
         if _blocked_ip_address(address):
             raise UnsafeHTTPUrlError(f"URL resolves to a blocked address: {address}") from None
-    return host, port, addresses[0]
+    return host, port, addresses
 
 
 def _origin_for_url(url: str) -> tuple[str, str, int]:
@@ -387,7 +400,10 @@ def request_with_safe_redirects(
     ``Host`` header and the TLS SNI / certificate-verification hostname.
     This binds the SSRF safety decision to the actual socket connection so a
     DNS rebinding host cannot resolve to a public address during validation
-    and to a private address during the connect.
+    and to a private address during the connect. While no connection can be
+    established, up to ``SAFE_HTTP_MAX_CONNECT_ADDRESSES`` addresses of that
+    one checked lookup are tried. A request is never repeated once a
+    connection exists.
 
     When ``cross_origin_strip`` is True, a redirect whose target origin
     (scheme/host/port) differs from the URL that produced the redirect raises
@@ -419,7 +435,7 @@ def request_with_safe_redirects(
 
     for redirects_followed in range(WEBMENTION_MAX_REDIRECTS + 1):
         try:
-            connect_url, connect_kwargs = _prepare_pinned_request(
+            attempts = _prepare_pinned_requests(
                 current_url,
                 resolver=resolver,
                 pin_to_resolved_ip=pin_to_resolved_ip,
@@ -429,7 +445,7 @@ def request_with_safe_redirects(
             if redirects_followed == 0:
                 raise
             raise WebmentionRedirectError(f"unsupported Webmention redirect target: {current_url}") from exc
-        response = request_method(connect_url, **connect_kwargs)
+        response = _first_connected(attempts, request_method)
         if response.status_code not in WEBMENTION_REDIRECT_STATUS_CODES:
             return RedirectedResponse(response=response, final_url=current_url)
 
@@ -450,38 +466,77 @@ def request_with_safe_redirects(
     raise WebmentionRedirectError(f"exceeded {WEBMENTION_MAX_REDIRECTS} Webmention redirects")
 
 
-def _prepare_pinned_request(
+def _first_connected(
+    attempts: list[tuple[str, dict[str, Any]]],
+    send: Callable[..., httpx.Response],
+    *,
+    deadline: float | None = None,
+) -> httpx.Response:
+    """Send the first attempt that gets a connection; the last connection error propagates.
+
+    ``ConnectError`` and ``ConnectTimeout`` mean that no request was sent yet,
+    so trying the next address cannot deliver anything twice.
+    """
+    *earlier, last = attempts
+    for connect_url, connect_kwargs in earlier:
+        try:
+            return send(connect_url, **connect_kwargs)
+        except (httpx.ConnectError, httpx.ConnectTimeout):
+            _check_deadline(deadline)
+    connect_url, connect_kwargs = last
+    return send(connect_url, **connect_kwargs)
+
+
+@contextmanager
+def _stream_first_connected(
+    client: httpx.Client, method: str, attempts: list[tuple[str, dict[str, Any]]], *, deadline: float | None
+) -> Iterator[httpx.Response]:
+    """Stream the response of the first attempt that gets a connection."""
+    with ExitStack() as stack:
+
+        def open_stream(url: str, **kwargs: Any) -> httpx.Response:
+            return stack.enter_context(client.stream(method, url, **kwargs))
+
+        yield _first_connected(attempts, open_stream, deadline=deadline)
+
+
+def _prepare_pinned_requests(
     url: str,
     *,
     resolver: AddressResolver | None,
     pin_to_resolved_ip: bool,
     request_kwargs: dict[str, Any],
-) -> tuple[str, dict[str, Any]]:
-    """Validate ``url`` and, when pinning is enabled, return an IP-rewritten URL plus updated kwargs.
+) -> list[tuple[str, dict[str, Any]]]:
+    """Validate ``url`` and return the URL and kwargs of each connection attempt, in order.
 
     Every dispatch disables HTTPX redirect following. When
     ``pin_to_resolved_ip`` is False, only validate the URL (with resolver if
-    given). When True and a resolver is configured, the host is resolved to
-    one safe IP, the URL host is replaced with that IP literal, the ``Host``
-    header is set to the original hostname, and HTTPS requests gain
+    given) and return one attempt. When True and a resolver is configured, the
+    host is resolved once and every returned address is checked. Each attempt
+    then replaces the URL host with one of these IP literals, sets the ``Host``
+    header to the original hostname, and for HTTPS adds
     ``extensions["sni_hostname"]`` so TLS SNI / certificate verification still
     target the original hostname.
     """
     request_kwargs = {**request_kwargs, "follow_redirects": False}
     if not pin_to_resolved_ip or resolver is None:
         validate_safe_http_url(url, resolver=resolver)
-        return url, request_kwargs
+        return [(url, request_kwargs)]
 
-    host, port, ip = resolve_safe_http_url(url, resolver=resolver)
-    if ip == host:
-        return url, request_kwargs
+    host, port, (preferred, *others) = _resolve_safe_addresses(url, resolver=resolver)
+    if preferred == host:
+        return [(url, request_kwargs)]
 
+    # After the resolver's first choice comes the other address family: usually
+    # a whole family is unreachable, not a single address.
+    alternate = [ip for ip in others if (":" in ip) != (":" in preferred)][:1]
+    others = [ip for ip in others if ip not in alternate]
+    addresses = [preferred, *alternate, *others][:SAFE_HTTP_MAX_CONNECT_ADDRESSES]
     parsed_scheme = urlparse(url).scheme.lower()
-    pinned_url = _ip_url_replacement(url, ip)
     pinned_kwargs = _build_pinned_request_kwargs(
         original_host=host, scheme=parsed_scheme, port=port, request_kwargs=request_kwargs
     )
-    return pinned_url, pinned_kwargs
+    return [(_ip_url_replacement(url, ip), pinned_kwargs) for ip in addresses]
 
 
 def _decoded_response_content_with_limit(
@@ -563,7 +618,7 @@ def stream_with_safe_redirects(
     for redirects_followed in range(WEBMENTION_MAX_REDIRECTS + 1):
         _check_deadline(deadline)
         try:
-            connect_url, connect_kwargs = _prepare_pinned_request(
+            attempts = _prepare_pinned_requests(
                 current_url,
                 resolver=resolver,
                 pin_to_resolved_ip=pin_to_resolved_ip,
@@ -573,7 +628,7 @@ def stream_with_safe_redirects(
             if redirects_followed == 0:
                 raise
             raise WebmentionRedirectError(f"unsupported Webmention redirect target: {current_url}") from exc
-        with client.stream(method, connect_url, **connect_kwargs) as response:
+        with _stream_first_connected(client, method, attempts, deadline=deadline) as response:
             _check_deadline(deadline)
             location = response.headers.get("location") or response.headers.get("Location")
             if response.status_code not in WEBMENTION_REDIRECT_STATUS_CODES or not location:

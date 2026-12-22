@@ -1832,3 +1832,25 @@ def test_login_redirect_preserves_complete_next(client, settings, endpoint, logi
     assert login_query["next"] == [path]
     if "theme=" in login_url:
         assert login_query["theme"] == ["dark"]
+
+
+@pytest.mark.django_db
+def test_long_state_survives_the_authorization_round_trip(client, user):
+    """Clients send UUIDs or signed values as ``state``; it must come back unchanged."""
+    client.force_login(user)
+    state = "s" * 1024
+    params = {
+        "me": "http://example.org",
+        "client_id": "https://webapp.example.org",
+        "redirect_uri": "https://webapp.example.org/auth/callback",
+        "state": state,
+    }
+
+    consent = client.get(reverse("indieweb:auth"), params)
+    assert consent.status_code == 200
+    response = client.post(reverse("indieweb:auth"), {**params, "scope": "", "action": "approve"})
+
+    assert response.status_code == 302
+    assert parse_qs(urlparse(response.url).query)["state"] == [state]
+    assert Auth.objects.get(owner=user).state == state
+    assert client.get(reverse("indieweb:auth"), {**params, "state": state + "s"}).status_code == 400

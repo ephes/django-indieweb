@@ -1384,3 +1384,126 @@ def test_media_delete_by_url_policy_runtime_error_returns_500(
     assert b"policy explosion" not in response.content
     assert "policy explosion" in caplog.text
     assert handler.deleted_urls == []
+
+
+@pytest.fixture
+def created_properties(monkeypatch):
+    """Record the properties each create request hands to the handler."""
+    received = []
+
+    class CapturingHandler(InMemoryMicropubHandler):
+        def create_entry(self, properties, user):
+            received.append(properties)
+            return super().create_entry(properties, user)
+
+    monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: CapturingHandler())
+    return received
+
+
+@pytest.mark.django_db
+def test_micropub_create_stores_photo_array_uploads(
+    client, settings, tmp_path, user, micropub_url, created_properties
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+
+    response = client.post(
+        micropub_url,
+        data={
+            "h": "entry",
+            "content": "Photo array",
+            "photo": _upload(),
+            "photo[]": [_upload(), _upload(name="second.png", content=PNG_BYTES, content_type="image/png")],
+        },
+        Authorization=f"Bearer {_make_token(user, 'create').key}",
+    )
+
+    assert response.status_code == 201
+    [properties] = created_properties
+    stored_names = [urlparse(url).path.removeprefix(settings.MEDIA_URL) for url in properties["photo"]]
+    assert [name.rsplit(".", 1)[1] for name in stored_names] == ["jpg", "jpg", "png"]
+    assert all(default_storage.exists(name) for name in stored_names)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("field", ["video", "video[]", "audio", "audio[]", "file"])
+def test_micropub_create_rejects_other_file_fields_before_storage(
+    client, settings, tmp_path, user, micropub_url, created_properties, field
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+
+    response = client.post(
+        micropub_url,
+        data={"h": "entry", "content": "Lost file", "photo": _upload(), field: _upload()},
+        Authorization=f"Bearer {_make_token(user, 'create').key}",
+    )
+
+    assert response.status_code == 400
+    assert response.content == b"invalid_request: file uploads are only supported for photo"
+    assert created_properties == []
+    assert not (tmp_path / "indieweb").exists()
+
+
+M4A_BYTES = b"\x00\x00\x00\x1cftypM4A \x00\x00\x00\x00M4A mp42isom\x00\x00\x00\x00"
+MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00"
+WEBM_BYTES = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\x82\x84webm"
+OGG_BYTES = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "name,content,content_type,suffix",
+    [
+        ("memo.m4a", M4A_BYTES, "audio/x-m4a", ".m4a"),
+        ("memo.mp3", MP3_BYTES, "audio/mp3", ".mp3"),
+        ("memo.webm", WEBM_BYTES, "audio/webm", ".webm"),
+        ("memo.webm", WEBM_BYTES, "audio/webm;codecs=opus", ".webm"),
+        ("clip.webm", WEBM_BYTES, "video/webm", ".webm"),
+        ("clip.ogv", OGG_BYTES, "video/ogg", ".ogv"),
+        ("memo.ogg", OGG_BYTES, "audio/ogg", ".ogg"),
+    ],
+)
+def test_media_upload_accepts_equivalent_recording_types(
+    client, settings, tmp_path, user, media_url, name, content, content_type, suffix
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+
+    response = client.post(
+        media_url,
+        data={"file": _upload(name=name, content=content, content_type=content_type)},
+        Authorization=f"Bearer {_make_token(user).key}",
+    )
+
+    assert response.status_code == 201
+    assert response["Location"].endswith(suffix)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "content,content_type", [(OGG_BYTES, "audio/webm"), (WEBM_BYTES, "video/ogg"), (WEBM_BYTES, "audio/ogg")]
+)
+def test_media_upload_still_rejects_a_different_container(
+    client, settings, tmp_path, user, media_url, content, content_type
+):
+    settings.MEDIA_ROOT = str(tmp_path)
+
+    response = client.post(
+        media_url,
+        data={"file": _upload(name="memo", content=content, content_type=content_type)},
+        Authorization=f"Bearer {_make_token(user).key}",
+    )
+
+    assert response.status_code == 415
+
+
+@pytest.mark.django_db
+def test_media_allowlist_applies_to_the_declared_recording_type(client, settings, tmp_path, user, media_url):
+    settings.MEDIA_ROOT = str(tmp_path)
+    settings.INDIEWEB_MEDIA_ALLOWED_TYPES = ("video/webm",)
+
+    response = client.post(
+        media_url,
+        data={"file": _upload(name="memo.webm", content=WEBM_BYTES, content_type="audio/webm")},
+        Authorization=f"Bearer {_make_token(user).key}",
+    )
+
+    assert response.status_code == 415

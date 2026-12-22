@@ -446,7 +446,7 @@ Available template context variables:
 
 * ``client_id`` - The application requesting access
 * ``redirect_uri`` - Where to redirect after authorization
-* ``state`` - State parameter for CSRF protection
+* ``state`` - State parameter for CSRF protection, at most 1024 characters
 * ``me`` - The user's identity URL
 * ``scope`` - Normalized space-separated list of requested scopes, or ``None``
   when no scope was requested
