@@ -51,6 +51,22 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   `docs/api.rst`, `docs/indieauth.rst` and `docs/configuration.rst`.
 - Changelog: added Unreleased entries, including the migration note.
 
+### Lock patched docutils for documentation builds
+
+- Added the uv override `docutils>=0.23.1,<0.24` and ran
+  `uv lock --upgrade-package docutils`. Only docutils changed, from 0.21.2 to
+  0.23.2. The override is needed because the locked Sphinx caps docutils, and
+  Sphinx 9.2, the first release that accepts 0.23, needs Python 3.13.
+- Compared both versions with the OSV database. 0.21.2 matches two advisories
+  (`GHSA-c3cf-rq9c-2hg9`, `GHSA-v94f-35v7-v735`), both fixed in 0.23.1; 0.23.2
+  matches none.
+- Validation: `uv lock --check`, `sphinx-build -W` on Python 3.11, 3.12 and
+  3.14, and `tests/test_docs_workflow.py` and `tests/test_project_metadata.py`
+  on 3.11 and 3.14 passed. `uv pip check` reports only the overridden Sphinx
+  cap.
+- Documentation: `docs/development.rst` explains that report. Changelog: added
+  an Unreleased entry.
+
 ### Lock patched Django versions for development
 
 - Ran `uv lock -P django`. Only Django changed: 5.2.18 to 5.2.20 (Python

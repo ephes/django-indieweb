@@ -29,6 +29,10 @@ line and inspect the dependency paths, run::
     uv pip check
     uv tree --locked --invert --package filelock
 
+``uv pip check`` reports that Sphinx requires an older docutils. That is
+expected: a uv override in ``pyproject.toml`` locks docutils 0.23 for its
+security fixes. Any other reported incompatibility is an error.
+
 Debug authentication helper
 ---------------------------
 

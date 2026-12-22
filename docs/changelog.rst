@@ -58,6 +58,10 @@ Unreleased
   development, which fixes 11 published Django advisories, one of them
   critical. Runtime dependencies are unchanged.
 
+* Lock docutils 0.23.2 for documentation builds, which fixes two docutils
+  advisories, one of them high. A uv override lifts the docutils cap of the
+  locked Sphinx release. Runtime dependencies are unchanged.
+
 * Raise the development constraint for filelock to 4.3.0 and lock 4.5.2
   to address 30 Dependabot alerts. Runtime dependencies are unchanged.
 

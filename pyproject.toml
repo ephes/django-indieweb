@@ -79,6 +79,11 @@ constraint-dependencies = [
     "filelock>=4.3.0",
     "virtualenv>=21.14.9",
 ]
+# Security floor (CVE-2026-144963, CVE-2026-144966). Only the documentation build
+# uses docutils. The locked Sphinx caps it below 0.23, and Sphinx 9.2 lifts the
+# cap only for Python 3.13 and newer. Drop the override once every locked Sphinx
+# allows docutils 0.23.
+override-dependencies = ["docutils>=0.23.1,<0.24"]
 
 [tool.uv.build-backend]
 module-name = "indieweb"
