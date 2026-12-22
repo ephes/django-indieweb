@@ -5,7 +5,9 @@ This is a Django application that implements IndieWeb protocols including IndieA
 ## Project Structure & Module Organization
 
 - `src/indieweb/` - Django app with IndieAuth, Micropub, Webmention, and WebSub logic (`models.py`, `views.py`,
-  `urls.py`, `migrations/`, `management/commands/`, `templatetags/`, `templates/indieweb/`, `static/{css,js,img}/`)
+  `urls.py`, `migrations/`, `management/commands/`, `templatetags/`, `templates/indieweb/`, `static/{css,js,img}/`).
+  `specs/2026-12-22_module_boundaries.md` says what belongs in which module and why public names stay importable from
+  their old one
 - `tests/` - Pytest suite using `tests.settings` (set via `DJANGO_SETTINGS_MODULE` in `pyproject.toml`); test files
   are `tests/test_*.py` and roughly mirror app modules (e.g. `test_auth_endpoint.py`, `test_micropub_endpoint.py`,
   `test_token_endpoint.py`, `test_models.py`)

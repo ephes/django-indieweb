@@ -7,7 +7,7 @@ import pytest
 from django.contrib.auth import get_user_model
 from django.urls import reverse
 
-from indieweb import processors, views
+from indieweb import indieauth, processors
 from indieweb.models import Token
 from indieweb.processors import WebmentionProcessor
 
@@ -26,7 +26,7 @@ def test_policy_failures_deny_access_and_honor_log_mode(
 ):
     settings.INDIEWEB_LOG_REDACTION = mode
     user = get_user_model().objects.create_user(username=PRIVATE_USER)
-    module = processors if operation == "vouch" else views
+    module = processors if operation == "vouch" else indieauth
     setting = {
         "introspection": "INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER",
         "redirect": "INDIEWEB_REDIRECT_URI_VALIDATOR",
@@ -89,7 +89,7 @@ def test_policy_failures_deny_access_and_honor_log_mode(
             assert response.status_code == 400
     assert calls == (["import", "call"] if failure == "call" else ["import"])
     records = [
-        record for record in caplog.records if record.levelno == logging.ERROR and record.name == module.__name__
+        record for record in caplog.records if record.levelno == logging.ERROR and record.name == module.logger.name
     ]
     assert records
     assert setting in records[-1].message

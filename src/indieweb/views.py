@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-import base64
 import hashlib
-import hmac
-import io
-import ipaddress
 import json
 import logging
 import math
@@ -18,21 +14,19 @@ from email.message import Message
 from pathlib import PurePath
 from tempfile import SpooledTemporaryFile
 from typing import TYPE_CHECKING, Any, TypeVar, cast
-from urllib.parse import parse_qsl, unquote, urlparse, urlsplit, urlunsplit
-from urllib.parse import urlencode as urllib_urlencode
+from urllib.parse import urlparse, urlsplit
 
 import filetype
 from django.conf import settings
-from django.contrib.auth import get_user_model
 from django.contrib.auth.views import redirect_to_login
 from django.contrib.sites.models import Site
-from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.files.base import File
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
 from django.core.paginator import Paginator
 from django.core.validators import URLValidator
-from django.db import IntegrityError, router, transaction
+from django.db import router, transaction
 from django.http import HttpRequest, HttpResponse, HttpResponseBase, JsonResponse
 from django.middleware.csrf import CsrfViewMiddleware
 from django.shortcuts import get_object_or_404, redirect, render
@@ -49,8 +43,42 @@ from django.views.generic import View
 
 from . import micropub_urls
 from .auth_settings import auth_lifetimes
+from .body_limit import (  # noqa: F401 - published names stay importable from this module
+    DEFAULT_INDIEAUTH_MAX_BODY_BYTES,
+    IndieAuthBodyLimitMixin,
+    indieauth_body_limit_response,
+    indieauth_max_body_bytes,
+)
 from .cors import CorsMixin
 from .handlers import InMemoryMicropubHandler, MicropubContentHandler, get_micropub_handler
+from .indieauth import (  # noqa: F401 - published names stay importable from this module
+    ALLOWED_PKCE_METHODS,
+    ALLOWED_REDIRECT_URI_SCHEMES,
+    AUTHORIZATION_RESPONSE_RESERVED_KEYS,
+    PKCE_CHALLENGE_MAX,
+    PKCE_CHALLENGE_MIN,
+    PKCE_UNRESERVED_RE,
+    PKCE_VERIFIER_MAX,
+    PKCE_VERIFIER_MIN,
+    append_redirect_params,
+    auth_code_is_expired,
+    auth_code_pkce_error,
+    auth_code_redirect_uri_error,
+    auth_grant_database,
+    client_id_allowed,
+    consume_auth_code,
+    expected_me_for_user,
+    introspection_authorizer_allows,
+    is_valid_client_url,
+    log_client_id,
+    me_matches_expected,
+    normalize_redirect_uri,
+    normalize_scope,
+    pkce_methods_supported,
+    redirect_uri_allowed,
+    replace_auth_code,
+    validate_authorization_pkce,
+)
 from .log_redaction import (
     configured_mode,
     exc_info_without_messages,
@@ -156,116 +184,9 @@ def _read_request_body_with_invalid_content_length_fallback(request: HttpRequest
         raise
 
 
-DEFAULT_INDIEAUTH_MAX_BODY_BYTES = 64 * 1024
-
-
-def indieauth_max_body_bytes() -> int | None:
-    """Return the IndieAuth request-body cap, or ``None`` when it is disabled.
-
-    ``None`` is the explicit "disable cap" sentinel. Any other malformed value,
-    including an empty string from an unset environment variable, falls back to
-    the default so a configuration mistake does not silently remove the cap.
-    """
-    configured = getattr(settings, "INDIEWEB_INDIEAUTH_MAX_BODY_BYTES", DEFAULT_INDIEAUTH_MAX_BODY_BYTES)
-    if configured is None:
-        return None
-    try:
-        parsed = int(configured)
-    except (TypeError, ValueError):
-        parsed = 0
-    if isinstance(configured, bool) or parsed <= 0:
-        logger.warning("Ignoring invalid INDIEWEB_INDIEAUTH_MAX_BODY_BYTES value; using the default limit")
-        return DEFAULT_INDIEAUTH_MAX_BODY_BYTES
-    return parsed
-
-
-def _buffered_body_size(request: HttpRequest) -> int | None:
-    """Return the size of an already buffered request body without consuming it.
-
-    WSGI request streams are not seekable, so this returns ``None`` there until
-    the body has been read. ASGI servers buffer the whole body before the view
-    runs; its real size can exceed or replace an understated or missing
-    ``Content-Length``.
-    """
-    stream = getattr(request, "_stream", None)
-    if stream is None:
-        return None
-    # Python 3.10's SpooledTemporaryFile (the ASGI body buffer) has no
-    # ``seekable()``; only trust an explicit ``False`` and otherwise try to seek.
-    seekable = getattr(stream, "seekable", None)
-    try:
-        if callable(seekable) and not seekable():
-            return None
-        position = stream.tell()
-        size = stream.seek(0, io.SEEK_END)
-        stream.seek(position)
-    except (AttributeError, OSError, ValueError):
-        return None
-    return int(size)
-
-
-def _declared_length_rejection(raw_length: object, max_bytes: int) -> str | None:
-    """Return why a declared ``Content-Length`` is rejected, or ``None`` if it is acceptable.
-
-    An empty value counts as absent: PEP 3333 allows WSGI servers to set an
-    empty ``CONTENT_LENGTH`` for requests without a body. Anything else must be
-    ASCII decimal digits (no sign, underscores or comma-joined duplicates).
-    """
-    if raw_length is None:
-        return None
-    value = str(raw_length).strip(" \t")
-    if value == "":
-        return None
-    if not (value.isascii() and value.isdigit()):
-        return "malformed content-length"
-    # Compare the digit count first: a value longer than the limit's own digit
-    # count (even zero-padded) is rejected without reaching ``int()``, which
-    # refuses very long digit strings here and in Django's body parsing.
-    if len(value) > len(str(max_bytes)) or int(value) > max_bytes:
-        return f"content-length above {max_bytes}"
-    return None
-
-
-def indieauth_body_limit_response(request: HttpRequest) -> HttpResponse | None:
-    """Return a 413 response when a request body exceeds the IndieAuth body cap.
-
-    Only headers and the size of an already buffered stream are inspected; the
-    body is never read or parsed here. Requests are rejected when they declare
-    ``Transfer-Encoding`` (chunked bodies have no declared length), carry a
-    malformed or negative ``Content-Length``, or declare or buffer more bytes
-    than the configured limit. A request without ``Content-Length`` and without
-    ``Transfer-Encoding`` has no body under HTTP/1.1, and Django parses it as
-    empty.
-    """
-    max_bytes = indieauth_max_body_bytes()
-    if max_bytes is None:
-        return None
-    if "transfer-encoding" in request.headers:
-        reason: str | None = "transfer-encoding without a declared length"
-    else:
-        reason = _declared_length_rejection(request.headers.get("content-length"), max_bytes)
-    if reason is None:
-        buffered = _buffered_body_size(request)
-        if buffered is not None and buffered > max_bytes:
-            reason = f"buffered body {buffered} > {max_bytes}"
-    if reason is None:
-        return None
-    logger.info(f"rejected IndieAuth request body: {reason}")
-    response = HttpResponse("request body too large", status=413, content_type="text/plain")
-    response["Cache-Control"] = "no-store"
-    return response
-
-
-ALLOWED_REDIRECT_URI_SCHEMES = ("http", "https")
-ALLOWED_PKCE_METHODS = ("plain", "S256")
 INDIEAUTH_METADATA_SCOPES_SUPPORTED = ("create", "update", "delete", "undelete", "media")
 INDIEAUTH_SERVICE_DOCUMENTATION_URL = "https://django-indieweb.readthedocs.io/en/latest/indieauth.html"
 INDIEAUTH_WELL_KNOWN_METADATA_PATH = "/.well-known/oauth-authorization-server"
-PKCE_UNRESERVED_RE = re.compile(r"^[A-Za-z0-9._~\-]+$")
-PKCE_CHALLENGE_MIN = 43
-PKCE_CHALLENGE_MAX = 128
-PKCE_VERIFIER_MIN = 43
-PKCE_VERIFIER_MAX = 128
 MICROPUB_MEDIA_SCOPE = "media"
 SUPPORTED_MICROPUB_QUERIES = (
     "config",
@@ -790,130 +711,6 @@ def _micropub_media_upload_error_response(exc: _MicropubMediaUploadError) -> Htt
     return HttpResponse(status=exc.status_code)
 
 
-def _validate_redirect_uri(value: str) -> str | None:
-    """Validate a ``redirect_uri`` per IndieAuth.
-
-    Returns the input unchanged when it is a syntactically valid URL with an
-    allowed scheme, no fragment delimiter, and no userinfo component. Returns
-    ``None`` otherwise. Userinfo is rejected because it is not a normal
-    IndieAuth redirect target and would otherwise break case-insensitive
-    host comparison at the token endpoint.
-    """
-    if not value:
-        return None
-    if "#" in value:
-        return None
-    try:
-        URLValidator(schemes=list(ALLOWED_REDIRECT_URI_SCHEMES))(value)
-    except ValidationError:
-        return None
-    parsed = urlparse(value)
-    if parsed.scheme.lower() not in ALLOWED_REDIRECT_URI_SCHEMES:
-        return None
-    if parsed.username is not None or parsed.password is not None:
-        return None
-    return value
-
-
-def _validate_client_id(value: str | None) -> str | None:
-    """Validate a ``client_id`` per IndieAuth.
-
-    Returns the input unchanged when it is a syntactically valid URL with an
-    allowed scheme, no fragment delimiter, and no userinfo component. Returns
-    ``None`` otherwise. Stored ``client_id`` values are not re-validated
-    structurally on use; this helper guards the issuance points only.
-    """
-    if not value:
-        return None
-    if "#" in value:
-        return None
-    try:
-        URLValidator(schemes=list(ALLOWED_REDIRECT_URI_SCHEMES))(value)
-    except ValidationError:
-        return None
-    parsed = urlparse(value)
-    if parsed.scheme.lower() not in ALLOWED_REDIRECT_URI_SCHEMES:
-        return None
-    if parsed.username is not None or parsed.password is not None:
-        return None
-    return value
-
-
-def _normalize_client_id_for_policy(value: str) -> str:
-    """Return the comparison form passed to client_id policy hooks.
-
-    This lowercases scheme and host, IDNA-encodes domain hosts, and keeps path,
-    params, query, fragment, and non-default ports unchanged. It is used for
-    policy comparison only; stored request values remain the submitted strings.
-    """
-    try:
-        parsed = urlparse(value)
-    except ValueError:
-        return value
-    if parsed.username is not None or parsed.password is not None:
-        return value
-
-    scheme = parsed.scheme.lower()
-    hostname = parsed.hostname or ""
-    try:
-        ipaddress.ip_address(hostname)
-        normalized_host = hostname.lower()
-    except ValueError:
-        try:
-            normalized_host = hostname.encode("idna").decode("ascii").lower()
-        except UnicodeError:
-            return value
-    if ":" in normalized_host and not normalized_host.startswith("["):
-        normalized_host = f"[{normalized_host}]"
-
-    try:
-        port = parsed.port
-    except ValueError:
-        return value
-    netloc = normalized_host
-    if port is not None:
-        netloc = f"{netloc}:{port}"
-    return parsed._replace(scheme=scheme, netloc=netloc).geturl()
-
-
-def _configured_allowed_client_ids() -> frozenset[str] | None:
-    """Return normalized ``INDIEWEB_ALLOWED_CLIENT_IDS`` values, or ``None`` when unset."""
-    configured = getattr(settings, "INDIEWEB_ALLOWED_CLIENT_IDS", None)
-    if not configured:
-        return None
-    values = (configured,) if isinstance(configured, str) else configured
-    try:
-        parsed_values = tuple(values)
-    except TypeError:
-        logger.error("Rejecting clients because INDIEWEB_ALLOWED_CLIENT_IDS is not a string or iterable of strings")
-        return frozenset()
-
-    normalized: set[str] = set()
-    for client_id in parsed_values:
-        if not isinstance(client_id, str) or _validate_client_id(client_id) is None:
-            logger.error("Rejecting clients because INDIEWEB_ALLOWED_CLIENT_IDS contains an invalid client_id URL")
-            return frozenset()
-        normalized.add(_normalize_client_id_for_policy(client_id))
-    return frozenset(normalized)
-
-
-def _normalize_scope(value: str | None) -> str | None:
-    """Normalize a scope string for display, storage, and token issuance.
-
-    ``None``, empty, and whitespace-only values collapse to ``None``. Other
-    values are split on whitespace, de-duplicated while preserving first-seen
-    token order, and joined with single spaces. Unknown scope tokens are
-    intentionally preserved because IndieAuth/Micropub scopes are
-    extension-defined.
-    """
-    if value is None:
-        return None
-    scopes = list(dict.fromkeys(value.split()))
-    if not scopes:
-        return None
-    return " ".join(scopes)
-
-
 def _token_client_id_error(client_id: str) -> HttpResponse | None:
     """Return an ``invalid_request`` response if ``client_id`` cannot be used at the token endpoint.
 
@@ -921,10 +718,10 @@ def _token_client_id_error(client_id: str) -> HttpResponse | None:
     response shape (``application/x-www-form-urlencoded`` body ``invalid_request``)
     matches the existing missing-``code`` case.
     """
-    if _validate_client_id(client_id) is None:
+    if not is_valid_client_url(client_id):
         logger.info("rejected invalid client_id on token exchange")
         return HttpResponse("invalid_request", status=400, content_type="application/x-www-form-urlencoded")
-    if not _client_id_allowed(client_id):
+    if not client_id_allowed(client_id):
         logger.warning(f"rejected disallowed client_id on token exchange: {redact_url(client_id)!r}")
         return HttpResponse("invalid_request", status=400, content_type="application/x-www-form-urlencoded")
     return None
@@ -936,92 +733,6 @@ def _token_grant_type_error(grant_type: str | None) -> HttpResponse | None:
         return None
     logger.info(f"rejected invalid grant_type on token exchange: {grant_type!r}")
     return HttpResponse("invalid_request", status=400, content_type="application/x-www-form-urlencoded")
-
-
-def _client_id_allowed(client_id: str) -> bool:
-    """Return whether ``client_id`` passes optional operator client policy.
-
-    When ``INDIEWEB_ALLOWED_CLIENT_IDS`` and ``INDIEWEB_CLIENT_ID_VALIDATOR``
-    are unset, every ``client_id`` is permitted (preserving backwards
-    compatibility for deployments that have not opted in to client
-    allowlisting). Misconfigured allowlists, validator import failures, and
-    callable exceptions fail closed so a misconfiguration cannot silently
-    weaken access control.
-    """
-    normalized_client_id = _normalize_client_id_for_policy(client_id)
-    allowed_client_ids = _configured_allowed_client_ids()
-    if allowed_client_ids is not None and normalized_client_id not in allowed_client_ids:
-        return False
-
-    validator_path = getattr(settings, "INDIEWEB_CLIENT_ID_VALIDATOR", None)
-    if not validator_path:
-        return True
-    try:
-        validator = import_string(validator_path)
-    except Exception as exc:
-        logger.error(
-            f"Failed to load INDIEWEB_CLIENT_ID_VALIDATOR {redact_state(str(validator_path))} ({type(exc).__name__})"
-        )
-        return False
-    try:
-        return bool(validator(normalized_client_id))
-    except Exception as exc:
-        logger.error(
-            f"INDIEWEB_CLIENT_ID_VALIDATOR raised for client_id={_log_client_id(normalized_client_id)!r}: "
-            f"({type(exc).__name__})"
-        )
-        return False
-
-
-def _introspection_authorizer_allows(caller_token: Token, target_token: Token) -> bool:
-    """Return whether ``caller_token`` may introspect ``target_token``.
-
-    The default rule (RFC 7662 §2.1, narrow reading) restricts a caller to
-    introspecting tokens issued to its own ``client_id`` after policy
-    normalization, which prevents one client's leaked token from being used as a
-    validity oracle against another client's tokens for the same Django user.
-
-    Hosts that need a broader policy (for example, a single first-party
-    resource-server credential that introspects tokens for any client) can set
-    ``INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER`` to a dotted path resolving to a
-    callable ``(caller_token, target_token) -> bool``. Import failures, callable
-    exceptions, and non-bool return values fail closed.
-    """
-    authorizer_path = getattr(settings, "INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER", None)
-    if authorizer_path:
-        try:
-            authorizer = import_string(authorizer_path)
-        except Exception as exc:
-            logger.error(
-                f"Failed to load INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER {redact_state(str(authorizer_path))!r} "
-                f"({type(exc).__name__})"
-            )
-            return False
-        if not callable(authorizer):
-            logger.error(
-                f"INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER {redact_state(str(authorizer_path))!r} is not callable"
-            )
-            return False
-        try:
-            result = authorizer(caller_token, target_token)
-        except Exception as exc:
-            logger.error(f"INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER raised ({type(exc).__name__})")
-            return False
-        # Strict identity check: the docs and security guarantee promise that
-        # only an explicit ``True`` permits introspection. Truthy non-bool
-        # values (``"allow"``, ``1``, non-empty containers) fail closed so a
-        # hook returning a placeholder string or sentinel cannot accidentally
-        # broaden access.
-        if result is not True:
-            logger.error(
-                f"INDIEWEB_TOKEN_INTROSPECTION_AUTHORIZER returned non-True value of type {type(result).__name__}"
-            )
-            return False
-        return True
-
-    caller_client = _normalize_client_id_for_policy(caller_token.client_id)
-    target_client = _normalize_client_id_for_policy(target_token.client_id)
-    return caller_client == target_client
 
 
 def _resolve_micropub_url_policy() -> Callable[[str, str, HttpRequest], bool] | None:
@@ -1160,344 +871,42 @@ def _store_webmention_submission(source: str, target: str, vouch: str | None) ->
     return webmention
 
 
-def _normalize_redirect_uri(value: str) -> str:
-    """Return ``value`` normalized for redirect_uri comparison.
-
-    The comparison form lowercases scheme/host, IDNA-encodes host names,
-    collapses default ports, lowercases percent-encoded triplets, and treats an
-    empty root path as equivalent to ``/``. Other path and query semantics are
-    preserved. Used for comparison only; the original value is what is sent to
-    the client.
-    """
-
-    def normalize_percent_triplets(component: str) -> str:
-        return re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).lower(), component)
-
-    try:
-        parsed = urlparse(value)
-    except ValueError:
-        return normalize_percent_triplets(value).lower()
-
-    scheme = parsed.scheme.lower()
-    hostname = parsed.hostname or ""
-    try:
-        ipaddress.ip_address(hostname)
-        normalized_host = hostname.lower()
-    except ValueError:
-        try:
-            normalized_host = hostname.encode("idna").decode("ascii").lower()
-        except UnicodeError:
-            normalized_host = hostname.lower()
-    if ":" in normalized_host and not normalized_host.startswith("["):
-        normalized_host = f"[{normalized_host}]"
-
-    try:
-        port = parsed.port
-    except ValueError:
-        port = None
-    netloc = normalized_host
-    if port is not None and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
-        netloc = f"{netloc}:{port}"
-
-    path = normalize_percent_triplets(parsed.path)
-    if path == "":
-        path = "/"
-    query = normalize_percent_triplets(parsed.query)
-    params = normalize_percent_triplets(parsed.params)
-    return parsed._replace(scheme=scheme, netloc=netloc, path=path, params=params, query=query).geturl()
-
-
-def _origin_tuple(url: str) -> tuple[str, str, int] | None:
-    """Return ``(scheme, host, port)`` for redirect-binding comparison or ``None`` for malformed input.
-
-    Hosts are IDNA-encoded and lowercased; default ports are filled in (80/443)
-    so an explicit ``https://example/`` and ``https://example:443/`` compare
-    equal. Only ``http`` and ``https`` schemes participate in origin matching.
-    """
-    try:
-        parsed = urlparse(url)
-    except (UnicodeError, ValueError):
-        return None
-    scheme = parsed.scheme.lower()
-    host_raw = parsed.hostname or ""
-    if not scheme or not host_raw or scheme not in ("http", "https"):
-        return None
-    try:
-        host = host_raw.encode("idna").decode("ascii").lower()
-    except UnicodeError:
-        return None
-    try:
-        port = parsed.port
-    except ValueError:
-        return None
-    if port is None:
-        port = 443 if scheme == "https" else 80
-    return scheme, host, port
-
-
-def _redirect_uri_origin_match(client_id: str, redirect_uri: str) -> bool:
-    """Return whether ``redirect_uri`` shares the ``client_id`` origin (scheme/host/port)."""
-    a = _origin_tuple(client_id)
-    b = _origin_tuple(redirect_uri)
-    return a is not None and a == b
-
-
-_DECODE_ITERATION_LIMIT = 8
-
-
-def _path_has_dot_segments(raw_path: str) -> bool:
-    """Return whether ``raw_path`` carries any ``.``/``..`` segments.
-
-    Both literal and percent-encoded forms are checked so a candidate cannot
-    smuggle traversal through ``%2e%2e``. Multiple layers of encoding (for
-    example ``%252e%252e``, which decodes once to ``%2e%2e`` and again to
-    ``..``) are handled by iteratively decoding until the result is stable
-    or a small bound is exceeded. The bound prevents a pathological
-    deeply-encoded input from costing unbounded CPU. If the bound is hit
-    before stability, the function fails closed (returns ``True``) so a
-    9th-layer-encoded ``..`` cannot bypass the rejection.
-    """
-    candidate = raw_path
-    for _ in range(_DECODE_ITERATION_LIMIT):
-        decoded = unquote(candidate)
-        if decoded == candidate:
-            break
-        candidate = decoded
-    else:
-        # Iteration limit hit while decoding was still progressing — treat
-        # as a traversal candidate rather than gambling on the partially
-        # decoded result.
-        return True
-    for segment in candidate.split("/"):
-        # ``..;x`` is ``..`` to servers that strip path parameters before
-        # resolving dot segments, so only the part before ``;`` counts.
-        if segment.split(";", 1)[0] in (".", ".."):
-            return True
-    return False
-
-
-def _redirect_uri_allowlist_match(allowlist_entry: str, candidate: str) -> bool:
-    """Return whether ``candidate`` matches an ``INDIEWEB_REDIRECT_URI_ALLOWLIST`` entry.
-
-    Trailing-slash entries are prefix entries: the candidate must share the
-    entry's origin and its path must start with the entry's path. Entries
-    without a trailing slash are exact entries: origin, path, and query must
-    match. Fragments on either side are rejected. Candidates whose path
-    carries any literal or percent-encoded ``.``/``..`` segments, including
-    ``..;`` with path parameters, are rejected so a prefix entry cannot be
-    escaped via traversal.
-
-    Paths are compared complete, including ``;`` path parameters
-    (``urlsplit``, not ``urlparse``, which moves the last segment's parameters
-    out of ``path``): ``/callback;other`` is a different resource from an
-    exact ``/callback`` entry.
-    """
-    entry_parts = urlsplit(allowlist_entry)
-    cand_parts = urlsplit(candidate)
-    if cand_parts.fragment or entry_parts.fragment:
-        return False
-    entry_origin = _origin_tuple(allowlist_entry)
-    cand_origin = _origin_tuple(candidate)
-    if entry_origin is None or cand_origin is None or entry_origin != cand_origin:
-        return False
-    if _path_has_dot_segments(cand_parts.path) or _path_has_dot_segments(entry_parts.path):
-        return False
-    if allowlist_entry.endswith("/"):
-        return cand_parts.path.startswith(entry_parts.path)
-    return cand_parts.path == entry_parts.path and (cand_parts.query or "") == (entry_parts.query or "")
-
-
 def _auth_request_client_redirect_error(client_id: str, redirect_uri: str, *, on: str) -> HttpResponse | None:
     """Run shared ``client_id``/``redirect_uri`` validation for AuthView GET and consent POST.
 
     Returns the appropriate ``HttpResponse`` error or ``None`` when all checks
     pass. ``on`` is included in log lines so the call site is identifiable.
     """
-    if _validate_redirect_uri(redirect_uri) is None:
+    if not is_valid_client_url(redirect_uri):
         logger.info(f"rejected invalid redirect_uri on auth {on}")
         return HttpResponse("invalid redirect_uri", status=400)
-    if _validate_client_id(client_id) is None:
+    if not is_valid_client_url(client_id):
         logger.info(f"rejected invalid client_id on auth {on}")
         return HttpResponse("invalid client_id", status=400)
-    if not _client_id_allowed(client_id):
+    if not client_id_allowed(client_id):
         logger.warning(f"rejected disallowed client_id on auth {on}: {redact_url(client_id)!r}")
         return HttpResponse("invalid_client", status=400)
-    if not _redirect_uri_allowed(client_id, redirect_uri):
+    if not redirect_uri_allowed(client_id, redirect_uri):
         logger.info(f"rejected redirect_uri not bound to client_id on auth {on}")
         return HttpResponse("invalid redirect_uri for client_id", status=400)
     return None
-
-
-def _redirect_uri_allowed(client_id: str, redirect_uri: str) -> bool:
-    """Return whether ``redirect_uri`` is allowed for ``client_id`` under the layered policy.
-
-    Layered, in order:
-
-    1. ``INDIEWEB_REDIRECT_URI_VALIDATOR`` (if set) short-circuits both other
-       layers. Import errors, callable exceptions, non-callable values, and
-       non-bool returns fail closed.
-    2. ``INDIEWEB_REDIRECT_URI_ALLOWLIST`` (if the ``client_id`` appears as a
-       key) replaces the default same-origin rule for that client.
-    3. Otherwise the built-in same-origin rule applies: the ``redirect_uri``
-       origin (scheme, host, port after IDNA + default-port collapsing) must
-       equal the ``client_id`` origin.
-    """
-    validator_path = getattr(settings, "INDIEWEB_REDIRECT_URI_VALIDATOR", None)
-    if validator_path:
-        try:
-            validator = import_string(validator_path)
-        except Exception as exc:
-            logger.error(
-                f"Failed to load INDIEWEB_REDIRECT_URI_VALIDATOR {redact_state(str(validator_path))} "
-                f"({type(exc).__name__})"
-            )
-            return False
-        if not callable(validator):
-            logger.error(f"INDIEWEB_REDIRECT_URI_VALIDATOR {redact_state(str(validator_path))} is not callable")
-            return False
-        try:
-            result = validator(client_id, redirect_uri)
-        except Exception as exc:
-            logger.error(f"INDIEWEB_REDIRECT_URI_VALIDATOR raised ({type(exc).__name__})")
-            return False
-        if not isinstance(result, bool):
-            return False
-        return result
-    allowlist = getattr(settings, "INDIEWEB_REDIRECT_URI_ALLOWLIST", None)
-    if isinstance(allowlist, dict) and client_id in allowlist:
-        entries = allowlist[client_id]
-        if not isinstance(entries, list | tuple):
-            return False
-        return any(isinstance(entry, str) and _redirect_uri_allowlist_match(entry, redirect_uri) for entry in entries)
-    return _redirect_uri_origin_match(client_id, redirect_uri)
-
-
-def _validate_pkce_request(challenge: str | None, method: str | None) -> tuple[str, str] | None:
-    """Validate PKCE inputs from an authorization request.
-
-    Returns the normalized ``(challenge, method)`` pair on success, or ``None``
-    if the inputs are malformed. ``method`` defaults to ``"plain"`` per
-    RFC 7636 §4.3 when the caller sent a challenge without a method. A caller
-    that sent neither parameter never reaches this function.
-    """
-    if not challenge:
-        return None
-    if not (PKCE_CHALLENGE_MIN <= len(challenge) <= PKCE_CHALLENGE_MAX):
-        return None
-    if not PKCE_UNRESERVED_RE.fullmatch(challenge):
-        return None
-    effective_method = method if method else "plain"
-    if effective_method not in ALLOWED_PKCE_METHODS:
-        return None
-    return challenge, effective_method
-
-
-def _pkce_methods_supported() -> tuple[str, ...]:
-    """Return the PKCE methods accepted under the current deployment policy."""
-    if bool(getattr(settings, "INDIEWEB_REQUIRE_PKCE_S256", False)):
-        return ("S256",)
-    return ALLOWED_PKCE_METHODS
-
-
-def _validate_authorization_pkce(challenge: str | None, method: str | None) -> tuple[bool, str | None, str | None]:
-    """Validate authorization-request PKCE under opt-in deployment policy."""
-    require_s256 = bool(getattr(settings, "INDIEWEB_REQUIRE_PKCE_S256", False))
-    require_pkce = require_s256 or bool(getattr(settings, "INDIEWEB_REQUIRE_PKCE", False))
-    if challenge is None and method is None:
-        return (not require_pkce, None, None)
-    pkce = _validate_pkce_request(challenge, method)
-    if pkce is None:
-        return (False, None, None)
-    normalized_challenge, normalized_method = pkce
-    if require_s256 and normalized_method != "S256":
-        return (False, None, None)
-    return (True, normalized_challenge, normalized_method)
-
-
-def _verify_pkce(stored_challenge: str, stored_method: str, submitted_verifier: str) -> bool:
-    """Verify a submitted ``code_verifier`` against a stored challenge.
-
-    Returns ``True`` only when the verifier is well-formed (RFC 7636 length and
-    character set) and produces the stored challenge under ``stored_method``.
-    """
-    if not submitted_verifier:
-        return False
-    if not (PKCE_VERIFIER_MIN <= len(submitted_verifier) <= PKCE_VERIFIER_MAX):
-        return False
-    if not PKCE_UNRESERVED_RE.fullmatch(submitted_verifier):
-        return False
-    if stored_method == "plain":
-        return hmac.compare_digest(stored_challenge, submitted_verifier)
-    if stored_method == "S256":
-        digest = hashlib.sha256(submitted_verifier.encode("ascii")).digest()
-        computed = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
-        return hmac.compare_digest(stored_challenge, computed)
-    return False
-
-
-def _expected_me_for_user(user: AbstractBaseUser) -> str | None:
-    """Return the logged-in user's configured IndieWeb profile URL, if available."""
-    try:
-        profile = user.indieweb_profile  # type: ignore[attr-defined]
-    except ObjectDoesNotExist:
-        return None
-    profile_url = getattr(profile, "url", "")
-    return profile_url or None
-
-
-def _me_matches_expected(submitted_me: str, expected_me: str) -> bool:
-    """Return whether submitted ``me`` matches the configured profile URL."""
-    return _normalize_redirect_uri(submitted_me) == _normalize_redirect_uri(expected_me)
 
 
 def _me_binding_error(user: AbstractBaseUser, submitted_me: str) -> HttpResponse | None:
     """Return a strict me-binding error response when configured policy rejects the request."""
     if not bool(getattr(settings, "INDIEWEB_BIND_ME_TO_USER", False)):
         return None
-    expected_me = _expected_me_for_user(user)
+    expected_me = expected_me_for_user(user)
     if expected_me is None:
         logger.warning("rejected IndieAuth request because INDIEWEB_BIND_ME_TO_USER is enabled without profile URL")
         return HttpResponse("invalid me", status=400)
-    if not _me_matches_expected(submitted_me, expected_me):
+    if not me_matches_expected(submitted_me, expected_me):
         logger.warning(
             f"rejected IndieAuth request with mismatched me={redact_url_origin(submitted_me)!r}, "
             f"expected={redact_url_origin(expected_me)!r}"
         )
         return HttpResponse("invalid me", status=400)
     return None
-
-
-# Every key the authorization endpoint emits in an approval or denial
-# redirect, plus the OAuth error-response companions. Pre-existing instances
-# in a client's ``redirect_uri`` are dropped so each one the client reads
-# carries the server's authoritative value for this outcome only.
-AUTHORIZATION_RESPONSE_RESERVED_KEYS = frozenset(
-    {"code", "state", "me", "iss", "error", "error_description", "error_uri"}
-)
-
-
-def _append_redirect_params(redirect_uri: str, params: dict[str, str]) -> str:
-    """Add ``params`` to ``redirect_uri`` while preserving the client's other query pairs.
-
-    Naive string concatenation with ``?`` corrupts URLs that already have a
-    query (the new pairs collapse into the last existing value). This parses,
-    merges, and re-encodes properly. Existing pairs whose decoded key is an
-    authorization response key are removed first, so a callback never sees a
-    stale ``code``/``state``/``error`` beside (or instead of) the real one.
-    Unrelated pairs keep their order, blank values and duplicates.
-
-    ``urlsplit``/``urlunsplit`` keep the path byte-for-byte, including an
-    empty trailing ``;`` that ``urlparse``/``urlunparse`` would drop, so the
-    code goes to exactly the path the redirect policy validated.
-    """
-    parsed = urlsplit(redirect_uri)
-    kept = [
-        (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if key not in AUTHORIZATION_RESPONSE_RESERVED_KEYS
-    ]
-    merged = kept + list(params.items())
-    return urlunsplit(parsed._replace(query=urllib_urlencode(merged)))
 
 
 def _reverse_request_namespace(request: HttpRequest, name: str) -> str:
@@ -1595,11 +1004,6 @@ def _redact_auth_code(code: str | None) -> str:
     return f"{code[:6]}..."
 
 
-def _log_client_id(client_id: str | None) -> str:
-    """Return ``client_id`` for a log line, digested in redact mode."""
-    return redact_url(client_id) if client_id else str(client_id)
-
-
 def _log_owner(owner: Any) -> str:
     """Return a token owner's identity for a log line, digested in redact mode."""
     return redact_state(str(owner))
@@ -1656,21 +1060,6 @@ class CSRFExemptMixin(View):
         return super().dispatch(request, *args, **kwargs)
 
 
-class IndieAuthBodyLimitMixin(View):
-    """Reject oversized IndieAuth request bodies before anything parses them.
-
-    Place this after ``CorsMixin`` and ``RateLimitMixin`` so the 413 response
-    keeps CORS headers and counts toward the endpoint rate limit; neither of
-    those mixins reads the body.
-    """
-
-    def dispatch(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
-        body_limit_response = indieauth_body_limit_response(request)
-        if body_limit_response is not None:
-            return body_limit_response
-        return super().dispatch(request, *args, **kwargs)
-
-
 class IndieAuthMetadataView(CorsMixin, View):
     """Public IndieAuth authorization server metadata endpoint."""
 
@@ -1687,7 +1076,7 @@ class IndieAuthMetadataView(CorsMixin, View):
             "introspection_endpoint": request.build_absolute_uri(introspection_path),
             "response_types_supported": ["code"],
             "grant_types_supported": ["authorization_code"],
-            "code_challenge_methods_supported": list(_pkce_methods_supported()),
+            "code_challenge_methods_supported": list(pkce_methods_supported()),
             "scopes_supported": list(INDIEAUTH_METADATA_SCOPES_SUPPORTED),
             "service_documentation": INDIEAUTH_SERVICE_DOCUMENTATION_URL,
         }
@@ -1740,7 +1129,7 @@ class TokenAuthMixin(View):
         across their code. Source reads reuse this check after blocking setup.
         """
         # Client policy may execute host code, so resolve it before the final read.
-        if not _client_id_allowed(self.token.client_id):
+        if not client_id_allowed(self.token.client_id):
             return HttpResponse("invalid_client", status=403)
         using = router.db_for_write(Token)
         try:
@@ -1775,96 +1164,11 @@ class TokenAuthMixin(View):
         if not self.authenticated(request):
             return _bearer_authentication_error_response()
 
-        if not _client_id_allowed(self.token.client_id):
+        if not client_id_allowed(self.token.client_id):
             logger.warning(f"rejected disallowed client_id on resource server: {redact_url(self.token.client_id)!r}")
             return HttpResponse("invalid_client", status=403)
 
         return super().dispatch(request, *args, **kwargs)
-
-
-def _auth_code_is_expired(auth: Auth) -> bool:
-    """Return whether the code exceeds the configured timeout (default 60s).
-
-    Token exchange and legacy verification share the validated lifetime,
-    including the historical ``INDIWEB_AUTH_CODE_TIMEOUT`` alias.
-    """
-    timeout, _ = auth_lifetimes()
-    return (timezone.now() - auth.created).total_seconds() > timeout
-
-
-def _auth_code_redirect_uri_error(auth: Auth, redirect_uri: str | None) -> str | None:
-    """Return a failure reason when ``redirect_uri`` does not match the code's stored binding.
-
-    Shared by the token exchange and the authorization-endpoint code
-    redemption so both paths enforce the same binding. Returns ``None`` when
-    the submitted value is acceptable.
-    """
-    if auth.redirect_uri and not redirect_uri:
-        return "Missing redirect_uri"
-    if redirect_uri and auth.redirect_uri:
-        stored = _normalize_redirect_uri(auth.redirect_uri)
-        submitted = _normalize_redirect_uri(redirect_uri)
-        if stored != submitted:
-            return "Redirect URI mismatch"
-    elif redirect_uri:
-        # A code without a stored binding cannot match any submitted value.
-        return "Redirect URI mismatch"
-    return None
-
-
-def _auth_code_pkce_error(auth: Auth, code_verifier: str | None) -> str | None:
-    """Return a failure reason when ``code_verifier`` does not satisfy the code's PKCE binding.
-
-    Shared by the token exchange and the authorization-endpoint code
-    redemption. A code issued with a challenge requires a matching verifier;
-    a verifier submitted for a code issued without a challenge is rejected.
-    """
-    if auth.code_challenge:
-        if not code_verifier or not _verify_pkce(
-            auth.code_challenge, auth.code_challenge_method or "plain", code_verifier
-        ):
-            return "PKCE verification failed"
-    elif code_verifier:
-        return "PKCE verifier submitted without stored challenge"
-    return None
-
-
-def _auth_grant_database() -> str:
-    """Resolve a single write authority; cross-database grants cannot be atomic."""
-    using = router.db_for_write(Auth)
-    if router.db_for_write(Token) != using:
-        raise ImproperlyConfigured("IndieAuth Auth and Token writes must use the same database")
-    return using
-
-
-def _consume_auth_code(auth: Auth) -> bool:
-    """Consume ``auth`` and admit only a still-valid code with an active owner.
-
-    The delete count is the single-use gate on every backend: a concurrent
-    ``DELETE`` of the same row blocks on the row lock (PostgreSQL/MySQL) or the
-    database write lock (SQLite) and then deletes nothing, so only one caller
-    observes ``deleted > 0``. The ``DELETE`` is deliberately the first
-    statement of the transaction. A preceding ``SELECT`` would open a SQLite
-    read transaction whose later lock upgrade fails with "database is locked"
-    under contention instead of waiting. Callers that issue state from the
-    consumed code keep that work inside their own enclosing
-    ``transaction.atomic()`` block.
-    """
-    with transaction.atomic(using=auth._state.db):
-        deleted, _ = Auth.objects.using(auth._state.db).filter(pk=auth.pk).delete()
-        # DELETE may have waited for a row/writer lock. Only the clock after
-        # that serialization point can authorize redemption; expired rows
-        # remain consumed, without issuing or rotating any credential.
-        if not deleted or _auth_code_is_expired(auth):
-            return False
-        # Admission observes the current account on the authoritative database,
-        # never a consent-time/cached relation. Do not lock the owner: consent
-        # and Token foreign-key checks must retain their established lock order.
-        owner = get_user_model()._default_manager.using(auth._state.db).filter(pk=auth.owner_id).first()
-        if owner is None or not owner.is_active:
-            return False
-        auth.owner = owner
-        return True
 
 
 @method_decorator(csrf_exempt, name="dispatch")
@@ -1930,7 +1234,7 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
             return length_error
 
         # scope is optional; unknown scopes are intentionally preserved after normalization.
-        scope = _normalize_scope(raw_scope)
+        scope = normalize_scope(raw_scope)
         # All required parameters are verified to be not None above
         assert client_id is not None
         assert redirect_uri is not None
@@ -1952,7 +1256,7 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
 
         code_challenge = request.GET.get("code_challenge")
         code_challenge_method = request.GET.get("code_challenge_method")
-        pkce_valid, code_challenge, effective_method = _validate_authorization_pkce(
+        pkce_valid, code_challenge, effective_method = validate_authorization_pkce(
             code_challenge, code_challenge_method
         )
         if not pkce_valid:
@@ -1961,8 +1265,8 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
 
         # Parse scope into list for display
         scope_list = scope.split() if scope else []
-        expected_me = _expected_me_for_user(request.user)
-        me_mismatch = expected_me is not None and not _me_matches_expected(me, expected_me)
+        expected_me = expected_me_for_user(request.user)
+        me_mismatch = expected_me is not None and not me_matches_expected(me, expected_me)
 
         # Render consent screen
         context = {
@@ -1999,7 +1303,7 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
         state = request.POST.get("state")
         me = request.POST.get("me")
         raw_scope = request.POST.get("scope")
-        scope = _normalize_scope(raw_scope)
+        scope = normalize_scope(raw_scope)
 
         if not all([client_id, redirect_uri, state, me]):
             return HttpResponse("Missing required parameters", status=400)
@@ -2034,7 +1338,7 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
 
         code_challenge = request.POST.get("code_challenge")
         code_challenge_method = request.POST.get("code_challenge_method")
-        pkce_valid, stored_challenge, stored_method = _validate_authorization_pkce(
+        pkce_valid, stored_challenge, stored_method = validate_authorization_pkce(
             code_challenge, code_challenge_method
         )
         if not pkce_valid:
@@ -2043,12 +1347,12 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
 
         if action == "deny":
             deny_params: dict[str, str] = {"error": "access_denied", "state": state}
-            target = _append_redirect_params(redirect_uri, deny_params)
+            target = append_redirect_params(redirect_uri, deny_params)
             logger.info("auth view consent denied")
             return _no_store_no_referrer(redirect(target))
 
         auth_lifetimes()
-        auth = self._replace_auth_code(
+        auth = replace_auth_code(
             owner=request.user,
             client_id=client_id,
             redirect_uri=redirect_uri,
@@ -2066,48 +1370,9 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
             "me": me,
             "iss": _indieauth_issuer(request, authorization_path, token_path),
         }
-        target = _append_redirect_params(redirect_uri, url_params)
+        target = append_redirect_params(redirect_uri, url_params)
         logger.info("auth view consent approved")
         return _no_store_no_referrer(redirect(target))
-
-    @staticmethod
-    def _replace_auth_code(**fields: Any) -> Auth:
-        """Replace any pending code for the same grant identity with a fresh one.
-
-        ``Auth`` is unique on ``(me, client_id, scope, owner)``. The delete and
-        create run in one transaction, with the ``DELETE`` as its first
-        statement so SQLite waits for the write lock instead of failing a
-        read-to-write lock upgrade. Two concurrent approvals can both delete
-        nothing and race the insert. The loser gets ``IntegrityError`` once the
-        winner commits, and one retry replaces the winner's code (last approval
-        wins) instead of a 500.
-
-        A grant without scope is stored with ``scope=""``, never ``NULL``, so
-        the unique constraint also covers concurrent no-scope approvals on
-        every database. No lock is taken on the owner row: a consent holding
-        it while a token exchange for the same owner inserts a ``Token`` (whose
-        foreign-key check needs that row) can deadlock.
-        """
-        using = _auth_grant_database()
-        # Compare the user model's write alias, not ``owner._state.db``: the
-        # consenting ``request.user`` is loaded with a normal (possibly replica)
-        # read, while the grant row must reference the owner's write database.
-        # ``_meta.model`` (not ``type()``) sees through the middleware's
-        # ``SimpleLazyObject``; no instance hint, whose fallback is the read alias.
-        if router.db_for_write(fields["owner"]._meta.model) != using:
-            raise ImproperlyConfigured("IndieAuth owner and grants must use the same database")
-        fields["scope"] = fields["scope"] or ""
-        identity = {key: fields[key] for key in ("owner", "client_id", "scope", "me")}
-        for attempt in range(2):
-            try:
-                with transaction.atomic(using=using):
-                    Auth.objects.using(using).filter(**identity).delete()
-                    return Auth.objects.using(using).create(**fields)
-            except IntegrityError:
-                if attempt:
-                    raise
-                logger.info("auth code upsert raced a concurrent approval; retrying")
-        raise AssertionError("unreachable")  # pragma: no cover
 
     @staticmethod
     def _code_redemption_request_error(client_id: str, redirect_uri: str | None) -> HttpResponse | None:
@@ -2121,15 +1386,15 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
         if length_error is not None:
             return length_error
 
-        if _validate_client_id(client_id) is None:
+        if not is_valid_client_url(client_id):
             logger.info("rejected invalid client_id on code verification")
             return HttpResponse("invalid client_id", status=400)
 
-        if not _client_id_allowed(client_id):
+        if not client_id_allowed(client_id):
             logger.warning(f"rejected disallowed client_id on code verification: {redact_url(client_id)!r}")
             return HttpResponse("invalid_client", status=400)
 
-        if redirect_uri and _validate_redirect_uri(redirect_uri) is None:
+        if redirect_uri and not is_valid_client_url(redirect_uri):
             logger.info("rejected invalid redirect_uri on code verification")
             return HttpResponse("invalid_grant", status=400)
         return None
@@ -2158,10 +1423,10 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
         auth_lifetimes()
         logger.info(f"auth view post verification: {redact_url(client_id)}")
         try:
-            auth = Auth.get_for_raw_key(auth_code, using=_auth_grant_database(), client_id=client_id)
+            auth = Auth.get_for_raw_key(auth_code, using=auth_grant_database(), client_id=client_id)
         except (Auth.DoesNotExist, Auth.MultipleObjectsReturned):
             return HttpResponse("Invalid authorization code", status=400)
-        if _auth_code_is_expired(auth):
+        if auth_code_is_expired(auth):
             # Mirror the token-exchange path: an expired authorization code is
             # never reusable, and the row must not linger past its window
             # because a future verifier could otherwise observe the same
@@ -2169,12 +1434,12 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
             auth.delete(using=auth._state.db)
             logger.info(f"rejected expired auth code on code verification: {redact_url(client_id)!r}")
             return HttpResponse("Invalid authorization code", status=400)
-        reason = _auth_code_redirect_uri_error(auth, redirect_uri) or _auth_code_pkce_error(auth, code_verifier)
+        reason = auth_code_redirect_uri_error(auth, redirect_uri) or auth_code_pkce_error(auth, code_verifier)
         if reason is not None:
             auth.delete(using=auth._state.db)
             logger.info(f"rejected auth code on code verification ({reason}): {redact_url(client_id)!r}")
             return HttpResponse("invalid_grant", status=400)
-        if not _consume_auth_code(auth):
+        if not consume_auth_code(auth):
             logger.info(f"rejected unavailable auth code on code verification: {redact_url(client_id)!r}")
             return HttpResponse("Invalid authorization code", status=400)
         response_values = {"me": auth.me}
@@ -2204,7 +1469,7 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
         *,
         using: str | None = None,
     ) -> HttpResponse:
-        using = using or _auth_grant_database()
+        using = using or auth_grant_database()
         _, lifetime = auth_lifetimes()
         expires_at = timezone.now() + timedelta(seconds=lifetime)
         # No scope is stored as "" so the unique grant identity applies and a
@@ -2255,7 +1520,7 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
 
     def _check_pkce(self, auth: Auth, code_verifier: str | None) -> HttpResponse | None:
         """Verify PKCE for a token exchange. Deletes ``auth`` on failure to preserve one-time use."""
-        reason = _auth_code_pkce_error(auth, code_verifier)
+        reason = auth_code_pkce_error(auth, code_verifier)
         if reason is not None:
             return self._consume_invalid_grant(auth, f"{reason} on token exchange")
         return None
@@ -2263,22 +1528,22 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
     def _get_auth_for_exchange(self, code: str, client_id: str) -> Auth | HttpResponse:
         """Return the matched auth code or the existing invalid_grant response."""
         try:
-            return Auth.get_for_raw_key(code, using=_auth_grant_database(), client_id=client_id)
+            return Auth.get_for_raw_key(code, using=auth_grant_database(), client_id=client_id)
         except Auth.DoesNotExist:
-            logger.error(f"Auth not found for code={_redact_auth_code(code)}, client_id={_log_client_id(client_id)}")
+            logger.error(f"Auth not found for code={_redact_auth_code(code)}, client_id={log_client_id(client_id)}")
             return HttpResponse("invalid_grant", status=400, content_type="application/x-www-form-urlencoded")
         except Auth.MultipleObjectsReturned:
             logger.warning(
                 f"Multiple auth codes found for code={_redact_auth_code(code)}, "
-                f"client_id={_log_client_id(client_id)}; rejecting"
+                f"client_id={log_client_id(client_id)}; rejecting"
             )
             hashed = Auth.hash_key(code) if not Auth.is_hashed_key(code) else code
-            Auth.objects.using(_auth_grant_database()).filter(key__in=(hashed, code), client_id=client_id).delete()
+            Auth.objects.using(auth_grant_database()).filter(key__in=(hashed, code), client_id=client_id).delete()
             return HttpResponse("invalid_grant", status=400, content_type="application/x-www-form-urlencoded")
 
     def _check_redirect_uri(self, auth: Auth, redirect_uri: str | None) -> HttpResponse | None:
         """Verify redirect_uri binding for a matched authorization code."""
-        reason = _auth_code_redirect_uri_error(auth, redirect_uri)
+        reason = auth_code_redirect_uri_error(auth, redirect_uri)
         if reason is not None:
             return self._consume_invalid_grant(auth, f"{reason} on token exchange")
         return None
@@ -2301,10 +1566,10 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
         The issued token is always bound to the consent-validated ``auth.me``;
         a different submitted ``me`` is treated as a substitution attempt.
         """
-        if me and auth.me and _normalize_redirect_uri(me) != _normalize_redirect_uri(auth.me):
+        if me and auth.me and normalize_redirect_uri(me) != normalize_redirect_uri(auth.me):
             return self._consume_invalid_grant(
                 auth,
-                f"Rejected token exchange with mismatched me for client_id={_log_client_id(client_id)}",
+                f"Rejected token exchange with mismatched me for client_id={log_client_id(client_id)}",
             )
         return None
 
@@ -2323,7 +1588,7 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
         # Validate required parameters
         if not code or not client_id:
             logger.error(
-                f"Missing required parameters: code={_redact_auth_code(code)}, client_id={_log_client_id(client_id)}"
+                f"Missing required parameters: code={_redact_auth_code(code)}, client_id={log_client_id(client_id)}"
             )
             return HttpResponse("invalid_request", status=400, content_type="application/x-www-form-urlencoded")
 
@@ -2335,7 +1600,7 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
         if parameter_error is not None:
             return parameter_error
 
-        if redirect_uri and _validate_redirect_uri(redirect_uri) is None:
+        if redirect_uri and not is_valid_client_url(redirect_uri):
             logger.error("Rejected invalid redirect_uri on token exchange")
             return HttpResponse("invalid_grant", status=400, content_type="application/x-www-form-urlencoded")
 
@@ -2356,11 +1621,11 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
         if pkce_error is not None:
             return pkce_error
 
-        stored_scope = _normalize_scope(auth.scope)
-        normalized_request_scope = _normalize_scope(requested_scope)
+        stored_scope = normalize_scope(auth.scope)
+        normalized_request_scope = normalize_scope(requested_scope)
         if requested_scope is not None and normalized_request_scope != stored_scope:
             return self._consume_invalid_grant(
-                auth, f"Scope mismatch on token exchange for client_id={_log_client_id(client_id)}"
+                auth, f"Scope mismatch on token exchange for client_id={log_client_id(client_id)}"
             )
 
         me_error = self._check_me_binding(auth, me, client_id)
@@ -2375,19 +1640,19 @@ class TokenView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMi
         )
 
         # Check if auth code is still valid
-        if _auth_code_is_expired(auth):
-            return self._consume_invalid_grant(auth, f"Auth code expired for client_id={_log_client_id(client_id)}")
+        if auth_code_is_expired(auth):
+            return self._consume_invalid_grant(auth, f"Auth code expired for client_id={log_client_id(client_id)}")
 
         # Serialize the consume-and-issue sequence so two concurrent token
         # exchanges for the same authorization code cannot both succeed. The
-        # delete-count gate in ``_consume_auth_code`` is authoritative on
+        # delete-count gate in ``consume_auth_code`` is authoritative on
         # every backend: a ``False`` return means another exchange or
         # redemption already consumed the code, and we must return
         # ``invalid_grant`` without issuing a token.
         with transaction.atomic(using=auth._state.db):
-            if not _consume_auth_code(auth):
+            if not consume_auth_code(auth):
                 logger.error(
-                    f"Auth code unavailable after serialized redemption for client_id={_log_client_id(client_id)}"
+                    f"Auth code unavailable after serialized redemption for client_id={log_client_id(client_id)}"
                 )
                 return self._invalid_grant_response()
 
@@ -2437,7 +1702,7 @@ class TokenIntrospectionView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAu
         if token.is_expired():
             logger.info(f"{log_prefix} rejected expired token: {redact_token(key)}")
             return None
-        if not _client_id_allowed(token.client_id):
+        if not client_id_allowed(token.client_id):
             logger.warning(f"{log_prefix} rejected disallowed client_id: {redact_url(token.client_id)!r}")
             return None
         return token
@@ -2502,15 +1767,15 @@ class TokenIntrospectionView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAu
         caller_pk, target_pk = caller_token.pk, token.pk
         caller_authority = self._authority(caller_token)
         target_authority = self._authority(token)
-        if not _introspection_authorizer_allows(caller_token, token):
+        if not introspection_authorizer_allows(caller_token, token):
             logger.info("introspection rejected target token under configured authorizer policy")
             return self._inactive_response()
         # Client policy can also execute host code. Finish all hooks before a
         # single joined read from the authoritative write database; do not hold
         # locks across host code or call the authorizer a second time.
-        if not _client_id_allowed(caller_token.client_id):
+        if not client_id_allowed(caller_token.client_id):
             return _bearer_authentication_error_response()
-        if not _client_id_allowed(token.client_id):
+        if not client_id_allowed(token.client_id):
             return self._inactive_response()
         current = {
             grant.pk: grant

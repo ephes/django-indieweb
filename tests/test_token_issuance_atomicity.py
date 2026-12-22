@@ -129,11 +129,11 @@ def test_redemption_uses_write_database_even_with_read_router(settings, endpoint
 
 @pytest.mark.django_db(transaction=True, databases=["default", "other"])
 def test_consent_uses_grant_database(settings):
-    from indieweb.views import AuthView
+    from indieweb.indieauth import replace_auth_code
 
     settings.DATABASE_ROUTERS = [GrantRouter()]
     owner = get_user_model().objects.db_manager("other").create_user(username="synthetic-owner")
-    auth = AuthView._replace_auth_code(
+    auth = replace_auth_code(
         owner=owner, client_id="https://client.example/", me="https://owner.example/", scope="", state="state"
     )
     assert auth._state.db == "other"
@@ -143,7 +143,7 @@ def test_consent_uses_grant_database(settings):
 
 @pytest.mark.django_db(databases=["default", "other"])
 def test_cross_database_owner_refused(settings):
-    from indieweb.views import AuthView
+    from indieweb.indieauth import replace_auth_code
 
     class SplitOwnerRouter(GrantRouter):
         def db_for_write(self, model, **hints):
@@ -152,7 +152,7 @@ def test_cross_database_owner_refused(settings):
     owner = get_user_model().objects.create_user(username="synthetic-owner")
     settings.DATABASE_ROUTERS = [SplitOwnerRouter()]
     with pytest.raises(ImproperlyConfigured, match="same database"):
-        AuthView._replace_auth_code(owner=owner, client_id="https://client.example/", scope="", state="state")
+        replace_auth_code(owner=owner, client_id="https://client.example/", scope="", state="state")
     assert not Auth.objects.using("other").exists()
     assert not Auth.objects.using("default").exists()
 
@@ -160,7 +160,7 @@ def test_cross_database_owner_refused(settings):
 @pytest.mark.django_db(transaction=True, databases=["default", "other"])
 def test_consent_accepts_replica_loaded_owner(settings):
     """A primary/replica router loads ``request.user`` from the replica; consent must still succeed."""
-    from indieweb.views import AuthView
+    from indieweb.indieauth import replace_auth_code
 
     class PrimaryReplicaRouter:
         def db_for_read(self, model, **hints):
@@ -179,7 +179,7 @@ def test_consent_accepts_replica_loaded_owner(settings):
     owner = user_model.objects.get(pk=primary.pk)  # As the auth middleware loads request.user.
     assert owner._state.db == "other"
 
-    auth = AuthView._replace_auth_code(
+    auth = replace_auth_code(
         owner=owner, client_id="https://client.example/", me="https://owner.example/", scope="", state="state"
     )
     assert auth._state.db == "default"
@@ -192,7 +192,7 @@ def test_consent_routes_lazy_request_user_by_concrete_model(settings):
     """``request.user`` is a ``SimpleLazyObject``; app-label routers must see the real user model."""
     from django.utils.functional import SimpleLazyObject
 
-    from indieweb.views import AuthView
+    from indieweb.indieauth import replace_auth_code
 
     class AppLabelRouter:
         def db_for_read(self, model, **hints):
@@ -210,7 +210,7 @@ def test_consent_routes_lazy_request_user_by_concrete_model(settings):
     settings.DATABASE_ROUTERS = [AppLabelRouter()]
     owner = SimpleLazyObject(lambda: user_model.objects.get(pk=primary.pk))
 
-    auth = AuthView._replace_auth_code(
+    auth = replace_auth_code(
         owner=owner, client_id="https://client.example/", me="https://owner.example/", scope="", state="state"
     )
     assert auth._state.db == "default"

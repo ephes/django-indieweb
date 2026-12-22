@@ -18,8 +18,8 @@ from django.db.models import QuerySet
 from django.urls import reverse
 from django.utils import timezone
 
+from indieweb.indieauth import replace_auth_code
 from indieweb.models import Auth, Token
-from indieweb.views import AuthView
 
 CLIENT_ID = "https://webapp.example.org"
 ME = "https://example.org/"
@@ -98,7 +98,7 @@ def test_no_scope_rows_for_independent_identities_coexist(user, other_user, fact
 
 
 def test_consent_replaces_the_pending_no_scope_code(user):
-    first = AuthView._replace_auth_code(
+    first = replace_auth_code(
         owner=user,
         client_id=CLIENT_ID,
         redirect_uri=REDIRECT_URI,
@@ -108,7 +108,7 @@ def test_consent_replaces_the_pending_no_scope_code(user):
         code_challenge=None,
         code_challenge_method=None,
     )
-    second = AuthView._replace_auth_code(
+    second = replace_auth_code(
         owner=user,
         client_id=CLIENT_ID,
         redirect_uri=REDIRECT_URI,
@@ -137,7 +137,7 @@ def test_consent_retries_when_a_concurrent_no_scope_approval_wins_the_insert(use
 
     monkeypatch.setattr(QuerySet, "create", create_after_concurrent_winner)
 
-    auth = AuthView._replace_auth_code(
+    auth = replace_auth_code(
         owner=user,
         client_id=CLIENT_ID,
         redirect_uri=REDIRECT_URI,

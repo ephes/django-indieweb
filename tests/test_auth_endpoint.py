@@ -1771,17 +1771,17 @@ def test_consume_auth_code_issues_delete_as_first_statement(user):
     from django.db import connection
     from django.test.utils import CaptureQueriesContext
 
-    from indieweb.views import _consume_auth_code
+    from indieweb.indieauth import consume_auth_code
 
     auth = _redeemable_auth(user)
     with CaptureQueriesContext(connection) as queries:
-        assert _consume_auth_code(auth) is True
+        assert consume_auth_code(auth) is True
     statements = [q["sql"].lstrip().upper() for q in queries.captured_queries]
     data_statements = [sql for sql in statements if not sql.startswith(("SAVEPOINT", "RELEASE", "BEGIN"))]
     assert data_statements
     assert data_statements[0].startswith("DELETE")
     assert not any("FOR UPDATE" in sql for sql in data_statements)
-    assert _consume_auth_code(auth) is False
+    assert consume_auth_code(auth) is False
 
 
 @pytest.mark.django_db

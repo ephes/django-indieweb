@@ -14,6 +14,22 @@ Subpackages
 Submodules
 ----------
 
+indieweb.body\_limit module
+---------------------------
+
+.. automodule:: indieweb.body_limit
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+indieweb.indieauth module
+-------------------------
+
+.. automodule:: indieweb.indieauth
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 indieweb.models module
 ----------------------
 
