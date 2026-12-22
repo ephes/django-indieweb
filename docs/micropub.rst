@@ -572,7 +572,8 @@ list-shaped command properties shown above: ``mp-channel``,
 Microformats2 JSON creates pass the submitted ``properties`` object to the
 handler unchanged, including command properties and ``post-status``, except
 for server-managed properties described below. ``properties`` must be a JSON
-object: a string, array, number, boolean or ``null`` returns
+object whose values are all arrays, and ``type`` must be an array too. Anything
+else, such as ``"content": "text"`` or a missing ``type``, returns
 ``400 invalid_request`` before any handler is called. An absent ``properties``
 key is treated as an empty object. The ``replace``, ``add`` and ``delete``
 operations of an update are shape-checked in the same way. A create example:
@@ -736,10 +737,10 @@ declared content are rejected before storage even when the configured allowlist
 is disabled.
 
 ``audio/mp3`` and ``audio/x-m4a`` are treated as ``audio/mpeg`` and
-``audio/mp4``, and ``audio/x-wav`` as ``audio/wav``. The signature of a WebM or
-Ogg file does not tell audio from video, so a declared ``audio/webm`` or
-``video/ogg`` is accepted for these containers and is the type the allowlist
-is applied to.
+``audio/mp4``, and ``audio/x-wav`` as ``audio/wav``. The signature of a WebM,
+Ogg or general MP4 file does not tell audio from video, so a declared
+``audio/webm``, ``video/ogg`` or ``audio/mp4`` is accepted for these containers
+and is the type the allowlist is applied to.
 
 Set media limits to ``None`` only when your web server, CDN, storage backend,
 or application enforces equivalent limits. If you broaden accepted media
@@ -1449,7 +1450,9 @@ The Micropub endpoint returns the following HTTP status codes:
   entry's URL did not change (delete always returns this on success)
 - ``400 Bad Request`` - Invalid request data: the configured handler raised
   on entry creation; a create request submitted server-managed ``uid`` or
-  ``author`` properties, or a file in a field other than ``photo``; an action request had an unknown ``url`` (handler
+  ``author`` properties, a file in a field other than ``photo``, or
+  microformats2 JSON without a ``type`` array or with a property that is not an
+  array; an action request had an unknown ``url`` (handler
   raised ``ValueError``), missing ``url``, malformed JSON, a non-object
   JSON body, or — for ``action=update`` — a non-JSON body, an empty update
   payload (no ``replace``/``add``/``delete``), a non-array operation value,

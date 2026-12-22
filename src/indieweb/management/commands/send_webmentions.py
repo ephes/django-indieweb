@@ -37,8 +37,12 @@ SAFE_RESULT_ERRORS = frozenset(
 )
 DROPPED_SUFFIX = "; historical target dropped"
 # Transport failures are stored as the exception class name (e.g. ConnectError,
-# ReadTimeout) or "response too large (<class name>)"; both are code-defined.
-EXCEPTION_CATEGORY = re.compile(r"[A-Z][A-Za-z0-9]{0,63}|response too large \([A-Z][A-Za-z0-9]{0,63}\)")
+# ReadTimeout), "response too large (<class name>)" or "Endpoint discovery
+# failed (<reason>)"; all are code-defined.
+EXCEPTION_CATEGORY = re.compile(
+    r"[A-Z][A-Za-z0-9]{0,63}|response too large \([A-Z][A-Za-z0-9]{0,63}\)"
+    r"|Endpoint discovery failed \((?:[A-Z][A-Za-z0-9]{0,63}|HTTP [0-9]{3}|DNS lookup failed)\)"
+)
 
 
 def _error_category(error: object) -> str:

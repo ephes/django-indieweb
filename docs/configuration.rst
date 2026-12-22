@@ -729,8 +729,10 @@ Iterable of MIME content types accepted by the Micropub media endpoint and by
 
 Uploads are sniffed with the maintained ``filetype`` library before storage.
 django-indieweb compares the sniffed media type, the submitted part
-``Content-Type``, and the submitted filename suffix. WebM and Ogg signatures do
-not tell audio from video, so for them the submitted type decides. Unknown formats,
+``Content-Type``, and the submitted filename suffix. WebM, Ogg and general MP4
+signatures do not tell audio from video, so for them the submitted type decides,
+also for this list: a sound recording sent as ``audio/mp4`` needs ``audio/mp4``
+here, not ``video/mp4``. Unknown formats,
 declared/sniffed mismatches, and suffix mismatches are rejected with HTTP 415
 and body ``invalid_request`` before storage is called. Stored object names are
 unguessable keys under ``indieweb/media/`` and use a suffix derived from the
@@ -1718,7 +1720,8 @@ The per-operation timeouts only bound a single connect, read, write or pool
 wait (discovery and fetches: 3 / 5 / 5 / 2 seconds; delivery: 3 / 15 / 5 / 2
 seconds). Without the budget a slow redirect chain or an endpoint that
 trickles its answer could hold a worker for up to six hops of read timeouts.
-A discovery over the budget finds no endpoint, a delivery over the budget is
+A discovery over the budget is reported and recorded as a target that could not
+be reached (``discover_endpoint()`` returns ``None``), a delivery over the budget is
 reported as a failure with ``status_code=None``, and a source fetch over the
 budget returns ``None``. The budget is a check, not an interrupt; see
 :ref:`webmention-fetch-total-timeout` for its limits. The setting accepts
@@ -1752,8 +1755,8 @@ Maximum decoded response size accepted while probing a target URL with
 **Default:** ``65536`` (64 KiB)
 
 The sender probes ``HEAD`` before confirming with ``GET``, including when
-HEAD advertises an endpoint or answers with an error status (for example
-``405``). GET is authoritative; HEAD-only endpoints are not used. Discovery
+HEAD advertises an endpoint, answers with an error status (for example
+``405``) or ends in a connection error. GET is authoritative; HEAD-only endpoints are not used. Discovery
 checks the ``GET`` response's
 ``Link`` header first, then the first ``<link>`` or ``<a>`` element with
 ``rel="webmention"`` in document order. An empty ``href`` names the target page

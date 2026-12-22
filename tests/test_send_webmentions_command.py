@@ -4,6 +4,7 @@ from threading import Event, local
 from types import SimpleNamespace
 from unittest.mock import ANY, Mock, call, patch
 
+import httpx
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
@@ -791,3 +792,20 @@ def test_salmention_resend_dry_run_reports_policy_skips_without_history_write(mo
     assert existing.consecutive_failures == 5
     mock_sender.send_webmentions.assert_not_called()
     mock_sender.resend_salmentions.assert_not_called()
+
+
+@pytest.mark.django_db
+def test_command_names_the_reason_when_a_target_is_down(settings, monkeypatch):
+    settings.INDIEWEB_LOG_REDACTION = "redact"
+    monkeypatch.setattr(senders, "default_address_resolver", lambda host, port: ["93.184.216.34"])
+    client = httpx.Client(transport=httpx.MockTransport(lambda request: httpx.Response(503)))
+    monkeypatch.setattr(senders.httpx, "Client", lambda **kwargs: client)
+    out = StringIO()
+
+    with pytest.raises(CommandError, match="1 Webmention deliveries failed"):
+        call_command(
+            "send_webmentions", "https://example.com/post", content='<a href="https://target.com/a">a</a>', stdout=out
+        )
+
+    assert "Sent 0/1 webmentions successfully" in out.getvalue()
+    assert "(Error: Endpoint discovery failed (HTTP 503))" in out.getvalue()

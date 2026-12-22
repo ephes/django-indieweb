@@ -1,3 +1,4 @@
+import socket
 from collections.abc import Callable
 from datetime import timedelta
 from unittest.mock import ANY, Mock, patch
@@ -1099,7 +1100,7 @@ def test_send_webmentions_skips_relative_and_same_domain_urls_without_history(se
             results = sender.send_webmentions(source_url, html_content)
 
     assert len(results) == 1
-    discover.assert_called_once_with("https://target.com/post", deadline=ANY)
+    discover.assert_called_once_with("https://target.com/post", deadline=ANY, raise_on_outage=True)
     assert list(WebmentionOutboundTarget.objects.values_list("target_url", flat=True)) == ["https://target.com/post"]
 
 
@@ -1410,7 +1411,7 @@ def test_resend_salmentions_attempts_recent_successful_historical_target(sender,
             results = sender.resend_salmentions(source_url, "<p>No current links</p>")
 
     assert results[0]["success"] is True
-    discover.assert_called_once_with("https://history.example/post", deadline=ANY)
+    discover.assert_called_once_with("https://history.example/post", deadline=ANY, raise_on_outage=True)
     send.assert_called_once()
 
 
@@ -1804,7 +1805,8 @@ def test_discover_endpoint_preserves_result_when_owned_close_fails(
         expected = "https://target.com/webmention" if status == 200 else None
         assert sender.discover_endpoint(target_url) == expected
     close.assert_called_once_with()
-    warning.assert_called_once_with("Failed to close Webmention discovery client")
+    assert warning.call_args.args == ("Failed to close Webmention discovery client",)
+    assert warning.call_count == (1 if status == 200 else 2)
     owned.close()
 
 
@@ -1832,9 +1834,11 @@ def test_send_webmentions_continues_when_discovery_close_fails(sender, source_ur
     send.assert_called_once_with(
         source_url, next_target, "https://second.example/webmention", vouch=None, deadline=ANY
     )
-    assert results == [
-        {"target": next_target, "endpoint": "https://second.example/webmention", "success": True, "status_code": 204}
+    assert [(result["target"], result["success"]) for result in results] == [
+        (first_target, False),
+        (next_target, True),
     ]
+    assert results[1]["endpoint"] == "https://second.example/webmention"
 
 
 @override_settings(INDIEWEB_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS=25)
@@ -2161,3 +2165,105 @@ def test_unsafe_head_endpoint_stops_before_get(sender, target_url):
     with _make_test_client(handler) as client:
         assert sender.discover_endpoint(target_url, client=client) is None
     assert methods == ["HEAD"]
+
+
+@pytest.mark.parametrize("status_code", [203, 204, 206])
+def test_send_webmention_accepts_every_success_status(sender, source_url, target_url, status_code):
+    with _make_test_client(lambda request: httpx.Response(status_code)) as client:
+        result = sender.send_webmention(source_url, target_url, "https://target.com/webmention", client=client)
+
+    assert result == {"success": True, "status_code": status_code}
+
+
+@pytest.mark.parametrize("error", [httpx.ReadTimeout, httpx.ConnectError, httpx.RemoteProtocolError])
+def test_discover_endpoint_tries_get_after_a_head_connection_error(sender, target_url, error):
+    def handler(request):
+        if request.method == "HEAD":
+            raise error("no answer", request=request)
+        return httpx.Response(200, headers={"Link": '</wm>; rel="webmention"'})
+
+    with _make_test_client(handler) as client:
+        assert sender.discover_endpoint(target_url, client=client) == "https://target.com/wm"
+
+
+def _outage(kind):
+    def handler(request):
+        if isinstance(kind, int):
+            return httpx.Response(kind)
+        raise kind("no answer", request=request)
+
+    return handler
+
+
+@pytest.mark.parametrize("resend", [False, True])
+@pytest.mark.parametrize(
+    ("kind", "reason"),
+    [
+        (503, "HTTP 503"),
+        (429, "HTTP 429"),
+        (httpx.ReadTimeout, "ReadTimeout"),
+        (httpx.ConnectError, "ConnectError"),
+    ],
+)
+def test_unreachable_target_is_reported_recorded_and_logged(
+    sender, source_url, target_url, settings, monkeypatch, caplog, kind, reason, resend
+):
+    """A target that is down must not look like a page without a Webmention endpoint."""
+    settings.INDIEWEB_LOG_REDACTION = "redact"
+    monkeypatch.setattr(senders, "default_address_resolver", lambda host, port: ["93.184.216.34"])
+    with _make_test_client(_outage(kind)) as client:
+        monkeypatch.setattr(senders.httpx, "Client", lambda **kwargs: client)
+        send = sender.resend_salmentions if resend else sender.send_webmentions
+        results = send(source_url, [target_url])
+
+    error = f"Endpoint discovery failed ({reason})"
+    expected = {"target": target_url, "endpoint": None, "success": False, "status_code": None, "error": error}
+    assert results == [{**expected, "provenance": "current"} if resend else expected]
+    row = WebmentionOutboundTarget.objects.get(source_url=source_url, target_url=target_url)
+    assert (row.last_success, row.last_error, row.consecutive_failures) == (False, error, 1)
+    assert row.last_sent_at is None
+    assert reason in caplog.text
+    assert target_url not in caplog.text
+
+
+def test_unresolvable_target_is_reported(sender, source_url, target_url, monkeypatch):
+    def resolver(host, port):
+        raise socket.gaierror("temporary failure")
+
+    monkeypatch.setattr(senders, "default_address_resolver", resolver)
+
+    results = sender.send_webmentions(source_url, [target_url])
+
+    assert [result["error"] for result in results] == ["Endpoint discovery failed (DNS lookup failed)"]
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        httpx.Response(200, text="<p>No endpoint</p>"),
+        httpx.Response(404),
+        httpx.Response(200, text="x" * (senders.DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES + 1)),
+    ],
+)
+def test_reachable_target_without_a_usable_endpoint_is_still_omitted(
+    sender, source_url, target_url, monkeypatch, response
+):
+    monkeypatch.setattr(senders, "default_address_resolver", lambda host, port: ["93.184.216.34"])
+
+    def handler(request):
+        if request.method == "HEAD":
+            return httpx.Response(response.status_code)
+        return httpx.Response(response.status_code, content=response.content)
+
+    with _make_test_client(handler) as client:
+        monkeypatch.setattr(senders.httpx, "Client", lambda **kwargs: client)
+        assert sender.send_webmentions(source_url, [target_url]) == []
+    assert not WebmentionOutboundTarget.objects.exists()
+
+
+def test_oversized_target_page_leaves_a_log_line(sender, target_url, settings, caplog):
+    settings.INDIEWEB_WEBMENTION_FETCH_MAX_BYTES = 10
+    bodies = {"HEAD": "", "GET": "x" * 11}
+    with _make_test_client(lambda request: httpx.Response(200, text=bodies[request.method])) as client:
+        assert sender.discover_endpoint(target_url, client=client) is None
+    assert "HTTPResponseTooLarge" in caplog.text

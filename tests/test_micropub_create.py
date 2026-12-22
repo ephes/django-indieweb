@@ -87,11 +87,11 @@ class TestMicropubCreate:
         assert "Location" in response
 
     @pytest.mark.django_db
-    def test_create_with_json_simple(self, client, token, micropub_url):
-        """Test creating content with simple JSON format."""
+    def test_create_with_json(self, client, token, micropub_url):
+        """Test creating content with the microformats2 JSON format."""
         auth_header = f"Bearer {token.key}"
         data = {
-            "type": "h-entry",
+            "type": ["h-entry"],
             "properties": {
                 "content": ["Hello from JSON!"],
                 "category": ["json", "test"],
@@ -1348,3 +1348,36 @@ class TestMicropubPhotoObjects:
 
         assert response.status_code == 400
         assert response.content == b"invalid_request"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"type": ["h-entry"], "properties": {"content": "Hello"}},
+        {"type": ["h-entry"], "properties": {"content": {"html": "<p>Hello</p>"}}},
+        {"type": ["h-entry"], "properties": {"content": None}},
+        {"type": ["h-entry"], "properties": {"content": ["Hello"], "mp-slug": "hello"}},
+        {"properties": {"content": ["Hello"], "post-status": ["draft"]}},
+        {"type": "h-entry", "properties": {"content": ["Hello"], "post-status": ["draft"]}},
+        {"type": None, "properties": {"content": ["Hello"]}},
+    ],
+)
+def test_json_create_rejects_a_malformed_microformats_body(client, token, micropub_url, monkeypatch, payload):
+    """Such a body used to create a wrong or empty public post."""
+
+    class RefusingHandler(InMemoryMicropubHandler):
+        def create_entry(self, properties, user):
+            raise AssertionError("a malformed body reached the handler")
+
+    monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: RefusingHandler())
+
+    response = client.post(
+        micropub_url,
+        data=json.dumps(payload),
+        content_type="application/json",
+        Authorization=f"Bearer {token.key}",
+    )
+
+    assert response.status_code == 400
+    assert response.content == b"invalid_request"

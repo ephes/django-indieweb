@@ -54,6 +54,33 @@ Unreleased
 * Accept an IndieAuth ``state`` of up to 1024 instead of 32 characters. **This
   release needs a migration** (``0034_auth_state_length``).
 
+* Keep a Webmention hidden that was set to ``spam`` in the admin. Receiving it
+  again used to verify and show it once more. Rows the configured spam checker
+  classified itself are still reprocessed.
+
+* Report outbound Webmentions whose target could not be reached (connection
+  error, timeout, failed DNS lookup, HTTP ``429`` or ``5xx``). They used to look
+  like targets without an endpoint and vanished without a trace.
+  ``send_webmentions()`` now returns a failed result with ``endpoint=None`` and
+  records it, and the ``send_webmentions`` command exits with an error. Failed
+  discovery is logged, and a ``HEAD`` request without an answer no longer
+  prevents the ``GET`` request.
+
+* Count every HTTP ``2xx`` answer of a Webmention endpoint as a successful
+  delivery, not only ``200``, ``201`` and ``202``.
+
+* Accept MP4 recordings declared as ``audio/mp4`` or ``audio/x-m4a`` whose file
+  signature carries a general MP4 brand instead of ``M4A``.
+
+* Refuse malformed microformats2 JSON in Micropub creates with ``400``:
+  ``properties`` without a ``type`` array, or a property value that is not an
+  array. The request used to succeed with a wrong or empty post. **Clients that
+  send ``"type": "h-entry"`` with ``properties`` must send an array.**
+
+* Read fetched HTML pages in the encoding their ``<meta>`` element names when the
+  HTTP header names none. Names and text from ISO-8859-1 and Windows-1252
+  pages used to be stored with replacement characters.
+
 * Lock Django 5.2.20 (Python 3.11) and 6.1.4 (Python 3.12 and newer) for
   development, which fixes 11 published Django advisories, one of them
   critical. Runtime dependencies are unchanged.

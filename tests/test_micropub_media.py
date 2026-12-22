@@ -1447,6 +1447,8 @@ def test_micropub_create_rejects_other_file_fields_before_storage(
 
 M4A_BYTES = b"\x00\x00\x00\x1cftypM4A \x00\x00\x00\x00M4A mp42isom\x00\x00\x00\x00"
 MP3_BYTES = b"ID3\x04\x00\x00\x00\x00\x00\x00"
+# A sound-only file from ffmpeg's MP4 muxer carries the general brand, not ``M4A``.
+MP4_BYTES = b"\x00\x00\x00\x1cftypisom\x00\x00\x02\x00isomiso2mp41\x00\x00\x00\x00"
 WEBM_BYTES = b"\x1a\x45\xdf\xa3\x9f\x42\x86\x81\x01\x42\xf7\x81\x01\x42\x82\x84webm"
 OGG_BYTES = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00"
 
@@ -1462,6 +1464,9 @@ OGG_BYTES = b"OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00"
         ("clip.webm", WEBM_BYTES, "video/webm", ".webm"),
         ("clip.ogv", OGG_BYTES, "video/ogg", ".ogv"),
         ("memo.ogg", OGG_BYTES, "audio/ogg", ".ogg"),
+        ("memo.m4a", MP4_BYTES, "audio/mp4", ".m4a"),
+        ("memo.mp4", MP4_BYTES, "audio/x-m4a", ".m4a"),
+        ("clip.mp4", MP4_BYTES, "video/mp4", ".mp4"),
     ],
 )
 def test_media_upload_accepts_equivalent_recording_types(
@@ -1481,7 +1486,14 @@ def test_media_upload_accepts_equivalent_recording_types(
 
 @pytest.mark.django_db
 @pytest.mark.parametrize(
-    "content,content_type", [(OGG_BYTES, "audio/webm"), (WEBM_BYTES, "video/ogg"), (WEBM_BYTES, "audio/ogg")]
+    "content,content_type",
+    [
+        (OGG_BYTES, "audio/webm"),
+        (WEBM_BYTES, "video/ogg"),
+        (WEBM_BYTES, "audio/ogg"),
+        (WEBM_BYTES, "audio/mp4"),
+        (M4A_BYTES, "video/mp4"),
+    ],
 )
 def test_media_upload_still_rejects_a_different_container(
     client, settings, tmp_path, user, media_url, content, content_type

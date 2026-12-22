@@ -409,11 +409,13 @@ MICROPUB_MEDIA_TYPE_ALIASES = {
     "audio/x-m4a": "audio/mp4",
     "audio/x-wav": "audio/wav",
 }
-# WebM and Ogg hold audio or video in one container, and the signature only
-# names the container. Per declared type: the type sniffing reports for it.
+# WebM, Ogg and MP4 hold audio or video in one container, and the signature
+# often only names the container. Per declared type: the types sniffing may
+# report for it. An MP4 recording is ``audio/mp4`` only with the brand ``M4A``.
 MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES = {
-    "audio/webm": "video/webm",
-    "video/ogg": "audio/ogg",
+    "audio/mp4": ("audio/mp4", "video/mp4"),
+    "audio/webm": ("video/webm",),
+    "video/ogg": ("audio/ogg",),
 }
 MICROPUB_MEDIA_TYPE_EXTENSIONS = {
     "image/jpeg": (".jpg", ".jpeg"),
@@ -469,7 +471,7 @@ class _ValidatedMicropubMediaUpload:
 
 
 class _MicropubInvalidProperties(ValueError):
-    """A microformats2 JSON create whose ``properties`` value is not an object."""
+    """A microformats2 JSON create that does not have the microformats2 shape."""
 
 
 class _MicropubUnsupportedFileField(ValueError):
@@ -635,8 +637,9 @@ def _validate_micropub_media_upload(upload: UploadedFile) -> _ValidatedMicropubM
     declared_content_type = _canonical_upload_content_type(upload.content_type)
     if not sniffed_content_type or not declared_content_type:
         raise _MicropubMediaUploadError(415)
-    expected_content_type = MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES.get(declared_content_type, declared_content_type)
-    if sniffed_content_type != expected_content_type:
+    if sniffed_content_type not in MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES.get(
+        declared_content_type, (declared_content_type,)
+    ):
         raise _MicropubMediaUploadError(415)
     if declared_content_type not in MICROPUB_MEDIA_TYPE_EXTENSIONS:
         raise _MicropubMediaUploadError(415)
@@ -2633,8 +2636,9 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         """Parse JSON formatted Micropub request.
 
         Raises ``_MicropubInvalidProperties`` when a microformats2 JSON body
-        carries a ``properties`` value that is not an object, so a string,
-        list, number or ``null`` never reaches validation or a handler.
+        carries a ``properties`` value that is not an object, or when
+        ``properties`` comes without a ``type`` array: a handler would save
+        such a body as an empty post.
         """
         data = _load_micropub_json_object(request)
         if not isinstance(data, dict):
@@ -2646,6 +2650,8 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             if not isinstance(properties, dict):
                 raise _MicropubInvalidProperties("Micropub JSON properties must be an object")
             return properties
+        if "properties" in data:
+            raise _MicropubInvalidProperties("Micropub JSON type must be an array")
         # Convert simple JSON to properties format
         properties = {}
         for key, value in data.items():
@@ -2742,6 +2748,9 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         if _request_content_type(request) == "application/json":
             properties = self._parse_json_request(request)
             self._check_publication_properties(properties)
+            # A handler would take the first character of a string for the value.
+            if not all(isinstance(values, list) for values in properties.values()):
+                raise _MicropubInvalidProperties("Micropub JSON property values must be arrays")
             return properties
         else:
             return self._parse_form_request(request)

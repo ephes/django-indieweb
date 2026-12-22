@@ -4,6 +4,22 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-22
 
+### Keep spam decisions, report unreachable targets, refuse malformed Micropub JSON
+
+- Webmention receive: a row the owner set to `spam` keeps its status and
+  content on every later receive. Verdicts of the spam checker itself can
+  still change. HTML without a charset header is decoded with the encoding it
+  declares in its first 1024 bytes.
+- Webmention sending: an unreachable target is a failed, recorded and logged
+  result instead of being dropped like a target without an endpoint. A `HEAD`
+  connection error no longer prevents `GET`. Every 2xx answer is a success.
+- Micropub: general MP4 signatures are accepted for `audio/mp4`. JSON creates
+  with `properties` need a `type` array and array values, else `400`.
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W` and the
+  affected test files passed.
+- Documentation: updated `docs/webmention.rst` and `docs/micropub.rst`.
+  Changelog: added Unreleased entries.
+
 ### Refuse Micropub statuses and visibilities a site does not honour
 
 - `MicropubContentHandler.supported_post_statuses` and

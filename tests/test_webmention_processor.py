@@ -3540,3 +3540,72 @@ def test_author_data_at_the_column_length_is_kept():
         webmention = WebmentionProcessor(client=client).process_webmention("https://source.example/reply", target)
 
     assert (webmention.author_name, webmention.author_photo) == ("N" * 200, photo)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("encoding", ["iso-8859-1", "windows-1252"])
+def test_processor_reads_the_encoding_named_in_the_source_html(encoding):
+    target = "https://target.example/post/"
+    html = (
+        f'<html><head><meta charset="{encoding}"></head><body><article class="h-entry">'
+        f'<a class="u-in-reply-to" href="{target}">post</a>'
+        '<a class="p-author h-card" href="https://source.example/">Jörg Müller</a>'
+        '<p class="e-content">Schöne Grüße</p></article></body></html>'
+    )
+    response = httpx.Response(200, headers={"content-type": "text/html"}, content=html.encode(encoding))
+
+    with httpx.Client(transport=httpx.MockTransport(lambda request: response)) as client:
+        mention = WebmentionProcessor(client=client).process_webmention("https://source.example/reply", target)
+
+    assert (mention.status, mention.author_name, mention.content) == ("verified", "Jörg Müller", "Schöne Grüße")
+
+
+class _ToggleSpamChecker:
+    is_spam = True
+
+    def check(self, webmention):
+        return {**(webmention.spam_check_result or {}), "is_spam": self.is_spam}
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("marked_by_owner", [False, True])
+def test_spam_checker_can_only_withdraw_its_own_verdict(settings, monkeypatch, marked_by_owner):
+    settings.INDIEWEB_SPAM_CHECKER = f"{__name__}._ToggleSpamChecker"
+    source, target = "https://source.example/reply", "https://target.example/post/"
+    if marked_by_owner:
+        Webmention.objects.create(
+            source_url=source, target_url=target, status="spam", spam_check_result={"is_spam": False}
+        )
+    html = f'<a href="{target}">post</a>'
+
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, headers={"content-type": "text/html"}, text=html)
+        )
+    ) as client:
+        processor = WebmentionProcessor(client=client)
+        assert processor.process_webmention(source, target).status == "spam"
+        monkeypatch.setattr(_ToggleSpamChecker, "is_spam", False)
+        mention = processor.process_webmention(source, target)
+
+    assert mention.status == ("spam" if marked_by_owner else "verified")
+
+
+@pytest.mark.django_db
+def test_spam_checker_cannot_take_over_an_earlier_owner_decision(settings, monkeypatch):
+    """The owner lifted the decision; the checker returns its metadata with a new verdict."""
+    settings.INDIEWEB_SPAM_CHECKER = f"{__name__}._ToggleSpamChecker"
+    source, target = "https://source.example/reply", "https://target.example/post/"
+    Webmention.objects.create(
+        source_url=source,
+        target_url=target,
+        status="pending",
+        spam_check_result={"is_spam": True, "overruled_by_owner": True},
+    )
+    response = httpx.Response(200, headers={"content-type": "text/html"}, text=f'<a href="{target}">post</a>')
+
+    with httpx.Client(transport=httpx.MockTransport(lambda request: response)) as client:
+        processor = WebmentionProcessor(client=client)
+        assert processor.process_webmention(source, target).status == "spam"
+        monkeypatch.setattr(_ToggleSpamChecker, "is_spam", False)
+        assert processor.process_webmention(source, target).status == "verified"

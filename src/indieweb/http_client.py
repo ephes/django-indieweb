@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import ipaddress
 import socket
 import time
@@ -12,6 +13,7 @@ from typing import Any
 from urllib.parse import urljoin, urlparse
 
 import httpx
+from bs4.dammit import EncodingDetector
 from django.conf import settings
 
 WEBMENTION_ALLOWED_REDIRECT_SCHEMES = ("http", "https")
@@ -24,6 +26,31 @@ SAFE_HTTP_DEFAULT_TIMEOUT = httpx.Timeout(connect=3.0, read=5.0, write=5.0, pool
 SAFE_HTTP_DEFAULT_LIMITS = httpx.Limits(max_connections=10, max_keepalive_connections=0)
 # Addresses tried per request while connecting fails; each may use up the connect timeout.
 SAFE_HTTP_MAX_CONNECT_ADDRESSES = 3
+# A document can only choose among real character sets. Python also decodes names
+# such as ``punycode`` or ``unicode_escape``, which no web page may switch on.
+HTML_DECLARED_ENCODING_PREFIXES = (
+    "big5",
+    "cp",
+    "euc_",
+    "gb",
+    "iso2022_jp",
+    "iso8859-",
+    "koi8-",
+    "mac-",
+    "shift_jis",
+)
+# Browsers read these as the larger character set that real pages use.
+HTML_ENCODING_SUPERSETS = {
+    "ascii": "cp1252",
+    "iso8859-1": "cp1252",
+    "iso8859-9": "cp1254",
+    "iso8859-11": "cp874",
+    "tis-620": "cp874",
+    "gb2312": "gb18030",
+    "gbk": "gb18030",
+    "shift_jis": "cp932",
+    "euc_kr": "cp949",
+}
 DEFAULT_OUTBOUND_USER_AGENT = "django-indieweb/1.0"
 
 
@@ -559,6 +586,20 @@ def _decoded_response_content_with_limit(
     return b"".join(chunks)
 
 
+def _html_declared_encoding(content: bytes) -> str | None:
+    """Return the usable legacy encoding an HTML document names in its first 1024 bytes."""
+    if content.startswith(codecs.BOM_UTF8):
+        return None
+    label = EncodingDetector.find_declared_encoding(content[:1024], is_html=True)
+    try:
+        # Old names such as ``x-sjis`` are valid on the web, but unknown to Python.
+        encoding = codecs.lookup((label or "").removeprefix("x-")).name
+    except (LookupError, ValueError):
+        return None
+    encoding = HTML_ENCODING_SUPERSETS.get(encoding, encoding)
+    return encoding if encoding.startswith(HTML_DECLARED_ENCODING_PREFIXES) else None
+
+
 def _copy_response_with_content(response: httpx.Response, content: bytes) -> httpx.Response:
     """Return a standalone response with already-decoded ``content``."""
     headers = httpx.Headers(response.headers)
@@ -572,8 +613,11 @@ def _copy_response_with_content(response: httpx.Response, content: bytes) -> htt
         request=response.request,
         extensions=response.extensions,
     )
-    if response.encoding is not None:
-        copied.encoding = response.encoding
+    encoding = response.encoding
+    if response.charset_encoding is None and response.headers.get("content-type", "").lower().startswith("text/html"):
+        encoding = _html_declared_encoding(content) or encoding
+    if encoding is not None:
+        copied.encoding = encoding
     return copied
 
 

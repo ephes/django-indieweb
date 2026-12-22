@@ -216,6 +216,8 @@ def _validated_spam_result(result: object) -> dict[str, Any]:
     if not isinstance(result, Mapping):
         raise _SpamScreeningError("Spam checker must return a mapping")
     normalized = dict(result)
+    # Only the admin sets this; a checker may hand back the metadata of an earlier verdict.
+    normalized.pop("overruled_by_owner", None)
     if type(normalized.get("is_spam")) is not bool:
         raise _SpamScreeningError("Spam decision must be a boolean")
     if "confidence" in normalized:
@@ -738,6 +740,18 @@ class WebmentionProcessor:
         ``update_fields`` so concurrent receives cannot have their unrelated
         field updates clobbered by a stale full save.
         """
+        spam_check = webmention.spam_check_result or {}
+        if webmention.status == "spam" and (
+            spam_check.get("is_spam") is not True or spam_check.get("overruled_by_owner")
+        ):
+            # The site owner marked the row as spam, not the spam checker. No
+            # result may lift that, not even a failure that a later success
+            # would turn into "verified" again.
+            webmention.verified_at = None
+            webmention.last_received_at = outcome.received_at
+            webmention.save(using=webmention._state.db, update_fields=["verified_at", "last_received_at", "modified"])
+            return
+
         if outcome.status == "failed":
             self._mark_webmention_failed(webmention, last_received_at=outcome.received_at)
             return

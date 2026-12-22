@@ -3,6 +3,7 @@
 import json
 from unittest.mock import patch
 
+import httpx
 import pytest
 from django.contrib import admin
 from django.contrib.auth import get_user_model
@@ -13,6 +14,7 @@ from django.utils import timezone
 
 from indieweb.models import Auth, Profile, Token, Webmention
 from indieweb.processors import WebmentionProcessor
+from indieweb.templatetags.webmention_tags import show_webmentions
 
 pytestmark = pytest.mark.django_db
 
@@ -237,3 +239,38 @@ def test_admin_lock_serializes_other_connection_until_save(staff_client, concurr
         assert row.content == "Admin"
         assert row.status == "failed"
         assert row.last_received_at is not None
+
+
+@pytest.mark.parametrize("source_status", [200, 410, 503])
+@pytest.mark.parametrize("spam_check_result", [None, {"is_spam": False}, {"is_spam": True, "details": "old"}])
+def test_webmention_marked_as_spam_stays_spam_when_it_is_sent_again(staff_client, source_status, spam_check_result):
+    """The owner's decision survives every later result, also a failure followed by a success."""
+    webmention = Webmention.objects.create(
+        source_url="https://source.example/post",
+        target_url="https://target.example/post/",
+        status="verified",
+        verified_at=timezone.now(),
+        # Left over from an earlier verdict that the owner or a failure replaced.
+        spam_check_result=spam_check_result,
+        content="Great post!",
+    )
+    url, data = edit_post(staff_client, "webmention", webmention)
+    assert staff_client.post(url, {**data, "status": "spam"}).status_code == 302
+    webmention.refresh_from_db()
+    assert webmention.status == "spam"
+
+    html = f'<article class="h-entry"><a class="u-in-reply-to" href="{webmention.target_url}">x</a>New text</article>'
+    headers = {"content-type": "text/html"}
+    for status_code in (source_status, 200):
+        with httpx.Client(
+            transport=httpx.MockTransport(
+                lambda request, code=status_code: httpx.Response(code, headers=headers, text=html)
+            )
+        ) as client:
+            WebmentionProcessor(client=client).process_webmention(webmention.source_url, webmention.target_url)
+
+        webmention.refresh_from_db()
+        assert (webmention.status, webmention.verified_at) == ("spam", None)
+        assert webmention.content == "Great post!"
+        assert webmention.last_received_at is not None
+    assert show_webmentions(webmention.target_url)["webmentions"] == []

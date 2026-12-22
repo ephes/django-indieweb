@@ -1054,3 +1054,48 @@ def test_total_timeout_stops_further_connection_attempts(monkeypatch):
         )
 
     assert tried == [V6[0]]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "body", "expected"),
+    [
+        ("text/html", '<meta charset="iso-8859-1"><p>Schöne Grüße'.encode("latin-1"), "Schöne Grüße"),
+        ("text/html", "<meta charset=windows-1252><p>„Schöne“ Grüße".encode("cp1252"), "„Schöne“ Grüße"),
+        # Browsers read a declared ISO-8859-1 as Windows-1252.
+        ("text/html", '<meta charset="ISO-8859-1"><p>„Schöne“ Grüße'.encode("cp1252"), "„Schöne“ Grüße"),
+        (
+            "text/html",
+            '<meta http-equiv="Content-Type" content="text/html; charset=iso-8859-15"><p>5 €'.encode("iso-8859-15"),
+            "5 €",
+        ),
+        ("text/html", "<meta charset=x-sjis><p>髙橋①".encode("cp932"), "髙橋①"),
+        ("text/html", "<meta charset=x-mac-cyrillic><p>Привет".encode("mac-cyrillic"), "Привет"),
+        ("text/html", "<meta charset=gb2312><p>朱镕基".encode("gbk"), "朱镕基"),
+        ("text/html", '<meta charset="utf-8"><p>Grüße'.encode(), "Grüße"),
+        ("text/html", "<p>Grüße".encode(), "Grüße"),
+        # The header and a byte order mark win over the document's own claim.
+        ("text/html; charset=utf-8", '<meta charset="iso-8859-1"><p>Grüße'.encode(), "Grüße"),
+        ("text/html", '\ufeff<meta charset="iso-8859-1"><p>Grüße'.encode(), "Grüße"),
+        # Unknown names and names that are no document encoding keep UTF-8.
+        ("text/html", '<meta charset="no-such-charset"><p>Grüße'.encode(), "Grüße"),
+        ("text/html", '<meta charset="utf-16"><p>Grüße'.encode(), "Grüße"),
+        ("text/html", '<meta charset="base64"><p>Grüße'.encode(), "Grüße"),
+        ("text/html", '<meta charset="punycode"><p>Grüße'.encode(), "Grüße"),
+        ("text/html", '<meta charset="\x00"><p>Grüße'.encode(), "Grüße"),
+        # Only the start of the document counts, and only for HTML.
+        ("text/html", (" " * 1024 + '<meta charset="iso-8859-1"><p>Grüße').encode(), "Grüße"),
+        ("text/plain", '<meta charset="iso-8859-1"><p>Grüße'.encode(), "Grüße"),
+    ],
+)
+@pytest.mark.parametrize("max_bytes", [None, 4096])
+def test_html_encoding_from_the_document_is_used_without_a_charset_header(content_type, body, expected, max_bytes):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"Content-Type": content_type}, content=body)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        response = stream_with_safe_redirects(
+            client, "GET", "https://example.com/", max_bytes=max_bytes, resolver=None
+        ).response
+
+    assert response.text.endswith(expected)
+    assert response_text_with_limit(response, max_bytes=max_bytes).endswith(expected)

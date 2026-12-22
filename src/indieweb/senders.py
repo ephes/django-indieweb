@@ -25,6 +25,8 @@ from .http_client import (
     HTTPResponseTooLarge,
     HTTPTotalTimeoutExceeded,
     RedirectedResponse,
+    UnsafeHTTPUrlError,
+    WebmentionRedirectError,
     default_address_resolver,
     disable_client_cookies,
     is_safe_http_url,
@@ -33,11 +35,13 @@ from .http_client import (
     stream_with_safe_redirects,
     validate_safe_http_url,
 )
+from .log_redaction import redact_url
 from .models import WebmentionOutboundTarget
 
 logger = logging.getLogger(__name__)
 
 _OUTBOUND_HISTORY_ERROR = "Outbound history update failed"
+_NO_ENDPOINT_ERROR = "No endpoint found"
 
 DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES = 1024 * 1024
 DEFAULT_WEBMENTION_SENDER_HEAD_MAX_BYTES = 64 * 1024
@@ -373,6 +377,23 @@ def _first_link_param(params: list[str], name: str) -> str | None:
     return None
 
 
+class WebmentionDiscoveryError(Exception):
+    """The target could not be asked for its endpoint; the message is a code-defined category."""
+
+
+def _discovery_failure_reason(error: Exception) -> tuple[str, bool]:
+    """Return a loggable reason and whether the target was out of reach rather than without an endpoint."""
+    if isinstance(error, httpx.HTTPStatusError):
+        status_code = error.response.status_code
+        return f"HTTP {status_code}", status_code == 429 or status_code >= 500
+    if isinstance(error, httpx.TransportError):
+        return type(error).__name__, True
+    unsafe = error.__cause__ if isinstance(error, WebmentionRedirectError) else error
+    if isinstance(unsafe, UnsafeHTTPUrlError) and isinstance(unsafe.__cause__, OSError):
+        return "DNS lookup failed", True
+    return type(error).__name__, False
+
+
 class WebmentionSender:
     """Sends webmentions to target URLs."""
 
@@ -404,16 +425,22 @@ class WebmentionSender:
         return urls
 
     def discover_endpoint(
-        self, target_url: str, *, client: httpx.Client | None = None, deadline: float | None = None
+        self,
+        target_url: str,
+        *,
+        client: httpx.Client | None = None,
+        deadline: float | None = None,
+        raise_on_outage: bool = False,
     ) -> str | None:
         """Discover the webmention endpoint for a target URL.
 
         Probes HEAD first, then confirms discovery with GET even when HEAD
         advertises an endpoint. GET is authoritative: its ``Link`` header
         takes precedence over HTML, and a HEAD-only endpoint is not used.
-        HEAD error statuses still allow GET discovery. SSRF, redirect and
-        response-size failures stay fail-closed and are never retried with GET,
-        including an unsafe or unresolvable HEAD-advertised endpoint.
+        HEAD error statuses and connection errors still allow GET discovery.
+        SSRF, redirect and response-size failures stay fail-closed and are never
+        retried with GET, including an unsafe or unresolvable HEAD-advertised
+        endpoint.
         HEAD, GET, and endpoint parsing and validation share one
         ``INDIEWEB_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS`` budget. Discovery
         returns ``None`` if the deadline has expired.
@@ -427,6 +454,9 @@ class WebmentionSender:
                 callers injecting their own transport (typically tests) opt
                 out of network-level safety checks. Production callers should
                 leave this unset.
+            raise_on_outage: Raise :class:`WebmentionDiscoveryError` instead
+                of returning ``None`` when the target could not be reached:
+                connection error, timeout, failed DNS lookup, HTTP 429 or 5xx.
 
         Returns:
             The webmention endpoint URL or None if not found
@@ -452,8 +482,31 @@ class WebmentionSender:
         )
         resolver = default_address_resolver if close_client else None
         try:
-            validate_safe_http_url(target_url, resolver=resolver)
-            # First try HEAD request to check Link headers
+            return self._request_endpoint(http_client, target_url, resolver, request_deadline)
+
+        except Exception as error:
+            reason, outage = _discovery_failure_reason(error)
+            with suppress(Exception):
+                logger.warning(f"Webmention endpoint discovery failed for {redact_url(target_url)}: {reason}")
+            if outage and raise_on_outage:
+                raise WebmentionDiscoveryError(f"Endpoint discovery failed ({reason})") from None
+            return None
+        finally:
+            if close_client:
+                _close_sender_client(http_client, "discovery")
+
+    def _request_endpoint(
+        self,
+        http_client: httpx.Client,
+        target_url: str,
+        resolver: AddressResolver | None,
+        request_deadline: float,
+    ) -> str | None:
+        """Run the HEAD and GET requests of one discovery; every failure except a HEAD connection error raises."""
+        validate_safe_http_url(target_url, resolver=resolver)
+        # First try HEAD request to check Link headers. A server that drops
+        # HEAD requests may still answer GET.
+        with suppress(httpx.TransportError):
             discovered = request_with_webmention_redirects(
                 http_client,
                 "HEAD",
@@ -468,36 +521,31 @@ class WebmentionSender:
             if discovered.response.is_success:
                 self._endpoint_from_link_header(discovered, resolver=resolver)
 
-            # Confirm with GET: Link header first, then HTML. The GET gets
-            # only what is left of the discovery budget.
-            remaining = request_deadline - time.monotonic()
-            if remaining <= 0:
-                raise HTTPTotalTimeoutExceeded("HTTP total deadline exceeded")
-            discovered = stream_with_safe_redirects(
-                http_client,
-                "GET",
-                target_url,
-                max_bytes=_sender_fetch_max_bytes(),
-                resolver=resolver,
-                timeout=self.timeout,
-                total_timeout=remaining,
-            )
-            response = discovered.response
-            response.raise_for_status()
+        # Confirm with GET: Link header first, then HTML. The GET gets
+        # only what is left of the discovery budget.
+        remaining = request_deadline - time.monotonic()
+        if remaining <= 0:
+            raise HTTPTotalTimeoutExceeded("HTTP total deadline exceeded")
+        discovered = stream_with_safe_redirects(
+            http_client,
+            "GET",
+            target_url,
+            max_bytes=_sender_fetch_max_bytes(),
+            resolver=resolver,
+            timeout=self.timeout,
+            total_timeout=remaining,
+        )
+        response = discovered.response
+        response.raise_for_status()
 
-            endpoint = self._endpoint_from_link_header(discovered, resolver=resolver)
-            if not endpoint:
-                endpoint = self._parse_html_for_endpoint(response.text, discovered.final_url)
-                if endpoint:
-                    validate_safe_http_url(endpoint, resolver=resolver)
-            return endpoint if time.monotonic() < request_deadline else None
-
-        except Exception:
-            # Return None for any errors during discovery
-            return None
-        finally:
-            if close_client:
-                _close_sender_client(http_client, "discovery")
+        endpoint = self._endpoint_from_link_header(discovered, resolver=resolver)
+        if not endpoint:
+            endpoint = self._parse_html_for_endpoint(response.text, discovered.final_url)
+            if endpoint:
+                validate_safe_http_url(endpoint, resolver=resolver)
+        if time.monotonic() >= request_deadline:
+            raise HTTPTotalTimeoutExceeded("HTTP total deadline exceeded")
+        return endpoint
 
     def _endpoint_from_link_header(
         self, discovered: RedirectedResponse, *, resolver: AddressResolver | None
@@ -645,8 +693,8 @@ class WebmentionSender:
             )
             response = delivered.response
 
-            # Accept 200, 201, or 202 as success
-            if response.status_code in [200, 201, 202]:
+            # Webmention 3.1.3: any 2xx status is a success
+            if response.is_success:
                 return {"success": True, "status_code": response.status_code}
             else:
                 # Non-success status code
@@ -736,8 +784,10 @@ class WebmentionSender:
             record_history: Whether to record attempted deliveries in outbound target history
 
         Returns:
-            List of results for each webmention attempt. A local history write
-            failure adds `history_error` without changing the delivery outcome.
+            List of results for each webmention attempt. Targets without an
+            endpoint are omitted; a target that could not be reached is a failed
+            result with ``endpoint=None``. A local history write failure adds
+            `history_error` without changing the delivery outcome.
         """
         deadline = _source_deadline(deadline)
         # Fetch content if not provided
@@ -759,22 +809,12 @@ class WebmentionSender:
                 results.append(_deadline_result(target_url))
                 continue
             attempt_started_at = timezone.now()
-            # Discover endpoint
-            endpoint = self.discover_endpoint(target_url, deadline=deadline)
-            if time.monotonic() >= deadline:
-                results.append(_deadline_result(target_url))
+            result = self._deliver_source_target(source_url, target_url, vouch_url, deadline)
+            if result.get("error") == _NO_ENDPOINT_ERROR:
                 continue
-            if endpoint:
-                # Send webmention
-                result = self.send_webmention(source_url, target_url, endpoint, vouch=vouch_url, deadline=deadline)
-                if _deadline_caused_failure(result, deadline):
-                    results.append({**_deadline_result(target_url), "unattempted": False})
-                    continue
-                result["target"] = target_url
-                result["endpoint"] = endpoint
-                results.append(result)
-                if record_history:
-                    self._record_delivery_history(source_url, result, vouch_url, attempt_started_at)
+            results.append(result)
+            if record_history and "unattempted" not in result:
+                self._record_delivery_history(source_url, result, vouch_url, attempt_started_at)
 
         return results
 
@@ -818,20 +858,28 @@ class WebmentionSender:
             )
         return results
 
+    def _discover_for_delivery(self, target: str, deadline: float) -> tuple[str | None, dict | None]:
+        """Return the endpoint, or a failed result when the target could not be reached."""
+        try:
+            return self.discover_endpoint(target, deadline=deadline, raise_on_outage=True), None
+        except WebmentionDiscoveryError as error:
+            return None, {"success": False, "status_code": None, "error": str(error)}
+
     def _deliver_source_target(
-        self, source: str, target: str, vouch: str | None, deadline: float, provenance: str
+        self, source: str, target: str, vouch: str | None, deadline: float, provenance: str | None = None
     ) -> dict:
-        endpoint = self.discover_endpoint(target, deadline=deadline)
+        endpoint, outage = self._discover_for_delivery(target, deadline)
         if time.monotonic() >= deadline:
             return _deadline_result(target, provenance)
-        result = (
+        result = outage or (
             self.send_webmention(source, target, endpoint, vouch=vouch, deadline=deadline)
             if endpoint
-            else {"success": False, "status_code": None, "error": "No endpoint found"}
+            else {"success": False, "status_code": None, "error": _NO_ENDPOINT_ERROR}
         )
         if _deadline_caused_failure(result, deadline):
             return {**_deadline_result(target, provenance), "unattempted": False}
-        return {**result, "target": target, "endpoint": endpoint, "provenance": provenance}
+        delivered = {**result, "target": target, "endpoint": endpoint}
+        return delivered if provenance is None else {**delivered, "provenance": provenance}
 
     def _resend_target(
         self,
@@ -909,7 +957,7 @@ class WebmentionSender:
                     "status_code": None,
                     "provenance": provenance,
                     "dry_run": True,
-                    "error": "" if endpoint else "No endpoint found",
+                    "error": "" if endpoint else _NO_ENDPOINT_ERROR,
                 }
             )
         return results

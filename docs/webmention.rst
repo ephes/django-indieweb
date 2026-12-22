@@ -733,7 +733,10 @@ dictionaries with the ordinary ``success``, ``status_code``, ``target``,
 ``endpoint``, and optional ``error`` keys, and it still sends only current
 external absolute HTTP(S) links. Relative URLs, same-domain URLs, and targets
 without a discovered endpoint do not produce ordinary send results or outbound
-history rows. Recording target history is an additional durable side effect,
+history rows. A target that could not be reached is different: it produces a
+failed result with ``endpoint=None``, see :ref:`unreachable targets
+<webmention-unreachable-target>`.
+Recording target history is an additional durable side effect,
 not a change to which ordinary targets are delivered. Same-domain means the
 same host after lowercasing, IDNA encoding and dropping the scheme's default
 port, so a link to ``https://Example.COM:443/x`` from a source on
@@ -791,8 +794,8 @@ or fetchable source content, then:
 Every resend result includes at least ``target``, ``endpoint``, ``success``,
 ``status_code``, and ``provenance``. When a union target has no discoverable
 endpoint, the result reports ``success=False``, ``status_code=None``, and an
-``error`` explaining that no endpoint was found so callers can see historical
-targets that could not be delivered. No-endpoint resend results refresh the
+``error`` explaining that no endpoint was found, or that the target could not
+be reached, so callers can see historical targets that could not be delivered. No-endpoint resend results refresh the
 latest outcome fields, increment ``consecutive_failures``, and update
 ``last_attempted_at`` but do not overwrite previously discovered endpoint
 diagnostics or advance sent timestamps because no Webmention POST was made.
@@ -872,7 +875,8 @@ Both ordinary and Salmention sends report all results, then raise
 ``CommandError`` (nonzero shell exit) if any attempted delivery failed,
 including no-endpoint failures in Salmention resend mode. Ordinary sends
 retain their existing discovery behavior: targets without endpoints are
-omitted from delivery results and do not cause a failure exit. All-success
+omitted from delivery results and do not cause a failure exit. A target that
+could not be reached is a failed delivery in both modes. All-success
 and policy-skipped-only batches exit successfully. Partial successes are
 still delivered and recorded.
 
@@ -1225,6 +1229,12 @@ non-HTML response, missing target link, unsupported redirect, or excessive
 redirect chain marks the Webmention ``failed`` through the same failed-state
 path described below.
 
+Text encoding: a charset in the HTTP ``Content-Type`` header decides how a
+fetched HTML page is read. Without one, the encoding named in the first 1024
+bytes of the page (``<meta charset>`` or ``http-equiv``) is used, with
+``iso-8859-1`` read as ``windows-1252`` like in browsers. UTF-8 is used
+otherwise.
+
 Send-side endpoint discovery follows redirects for both the initial ``HEAD``
 request and the confirming ``GET`` request. GET runs even when HEAD advertises
 an endpoint and is authoritative: its ``Link`` header takes precedence over
@@ -1237,6 +1247,22 @@ Relative Webmention endpoints found
 in ``Link`` headers or HTML ``<link rel="webmention">`` / ``<a
 rel="webmention">`` elements are resolved against the final target page URL
 after redirects, not the originally requested URL.
+
+A ``HEAD`` request that ends in a connection error or a timeout does not end
+discovery; ``GET`` is still tried within the same total budget.
+
+.. _webmention-unreachable-target:
+
+If the target could not be reached, it is unknown whether it accepts
+Webmentions. That applies when ``GET`` ends in a connection error or a timeout,
+when the host name cannot be resolved, and for HTTP ``429`` and ``5xx``.
+``send_webmentions()`` and ``resend_salmentions()`` then return a failed result
+with ``endpoint=None``, ``status_code=None`` and an ``error`` such as
+``Endpoint discovery failed (HTTP 503)``, and record it in the outbound history.
+Nothing is retried automatically; send again later. ``discover_endpoint()``
+still returns ``None`` unless it is called with ``raise_on_outage=True``, which
+raises ``WebmentionDiscoveryError``. Every failed discovery request, including a
+``404`` or an oversized page, is logged as a warning with the redacted target.
 
 ``Link`` headers are tokenized as RFC 8288 link-values. A comma or semicolon
 inside the ``<...>`` target or inside a quoted parameter value (for example
@@ -1251,8 +1277,7 @@ bounded redirect policy. Endpoint delivery ``POST`` requests follow redirects
 with the original ``POST`` method and ``source``/``target`` form payload
 preserved for every followed redirect status (``301``, ``302``, ``303``,
 ``307``, and ``308``). The final endpoint response is considered successful
-only when it returns HTTP ``200``, ``201``, or ``202``; redirect errors return
-the existing ``{"success": False, ...}`` result shape.
+when it returns any HTTP ``2xx`` status; redirect errors return the existing ``{"success": False, ...}`` result shape.
 
 By default the endpoint ``POST`` is replayed to another origin when the endpoint
 redirects there; each hop is still SSRF-screened. Set
@@ -1275,7 +1300,7 @@ has a total budget across all redirects and body reads,
 ``INDIEWEB_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS`` (default 30 seconds).
 Discovery checks the deadline before creating an HTTP client and again after
 parsing and validating the endpoint advertised by the ``GET`` response. If
-the budget has expired, ``discover_endpoint`` returns ``None``. A delivery
+the budget has expired, the target counts as unreachable. A delivery
 over the budget returns ``{"success": False, "status_code": None, "error": ...}``.
 The budget is a check, not an interrupt, with the same limits as the receive-side
 :ref:`fetch budget <webmention-fetch-total-timeout>`.
@@ -2012,6 +2037,15 @@ modification timestamp are saved. Unchanged submitted fields retain their
 current values, and processor-owned verification, spam diagnostics, status tokens
 and receive timestamps cannot be restored from an old instance. Processor
 snapshots and nested results are left intact.
+
+Set the status to ``spam`` to hide a Webmention for good. If the source sends it
+again, the processor keeps the status and the stored content, whatever the new
+result is. A row the spam checker classified itself (``is_spam`` is true in
+``spam_check_result``) is still reprocessed and can become verified again. If
+such a verdict is left over on a row that you set to ``spam``, the admin adds
+``overruled_by_owner`` to it, so your decision counts. Other
+statuses and edited content are not protected: the next receive overwrites them.
+To accept repeats again, set the status to anything but ``spam``.
 
 Any deliberate identity, content or status edit conflicts with changes to those
 fields or a newer receive timestamp since display. Reload and review before

@@ -251,6 +251,10 @@ class WebmentionAdmin(CurrentRowAdmin):
     def save_model(self, request: HttpRequest, obj: Webmention, form: Any, change: bool) -> None:
         if change:
             fields = set(form.changed_data).intersection(WebmentionAdminForm.editable_fields)
+            if "status" in fields and obj.status == "spam" and obj.spam_check_result:
+                # A verdict the spam checker left on the row did not lead to this status.
+                obj.spam_check_result = {**obj.spam_check_result, "overruled_by_owner": True}
+                fields.add("spam_check_result")
             obj.save(using=router.db_for_write(Webmention), update_fields=fields | {"modified"})
         else:
             super().save_model(request, obj, form, change)
