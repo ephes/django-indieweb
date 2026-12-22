@@ -37,19 +37,36 @@ Four modules hold most of the package: `views.py` (4142 lines), `processors.py`
 
 ## Order
 
-The most valuable step comes first. Each one can be released on its own.
+The most valuable step came first, and each one could have been released on its
+own. All of them are done.
 
-1. IndieAuth rules to `indieauth.py`, body cap to `body_limit.py`. Security
-   decisions become readable and testable without a request.
-2. Micropub uploads to `micropub_media.py`, request parsing and property
-   validation to `micropub_requests.py`, shared by both Micropub views.
-3. Webmention URL spellings to `webmention_urls.py`, microformats reading to
+1. IndieAuth rules in `indieauth.py`, body cap in `body_limit.py`. Security
+   decisions are readable and testable without a request.
+2. Micropub uploads in `micropub_media.py`, request parsing and property
+   validation in `micropub_requests.py`, shared by both Micropub views. Update,
+   delete and undelete take one path.
+3. Webmention URL spellings in `webmention_urls.py`, microformats reading in
    `webmention_microformats.py`, with one tree walk.
-4. One outbound client factory in `http_client.py` and one reader for integer
-   settings.
-5. WebSub deliveries to `websub_delivery.py`; subscriptions, publishing and
-   retention stay in `websub.py`.
-6. Failure bookkeeping of the outbound history out of `senders.py`.
+4. One outbound client factory, `http_client.new_outbound_client`, and one
+   reader each for positive integers and time budgets in `number_settings.py`.
+5. Receiving WebSub deliveries in `websub_delivery.py`. Publishing,
+   subscriptions, leases and retention stay in `websub.py`; `websub_common.py`
+   holds what both need.
+6. The history of sent Webmentions in `outbound_history.py`: attempts, failure
+   streaks, resend claims and the resend policy.
+
+## Result
+
+| Module | Before | After |
+| --- | --- | --- |
+| `views.py` | 4142 | 2452 |
+| `processors.py` | 2052 | 1323 |
+| `websub.py` | 2052 | 1233 |
+| `senders.py` | 1409 | 912 |
+
+What is left in `views.py` is one block per endpoint. Splitting it further would
+only move views to other files, and `indieweb.views` is where hosts look for
+them.
 
 ## Left alone on purpose
 
@@ -57,5 +74,8 @@ The most valuable step comes first. Each one can be released on its own.
   endpoint discovery skips the broken part. That difference is intended.
 - The URL normalizers for storage, matching, profiles and policy. They look
   alike but differ on purpose in fragments, `www.`, escapes and failure cases.
-- `models.py`, `http_client.py` and the parse worker, which have one
-  responsibility each.
+- The readers of WebSub settings. They accept other values than those of the
+  Webmention settings, and some of them raise instead of falling back.
+- The admission of received Webmentions in `WebmentionEndpoint`: it has one
+  caller and exists once.
+- `models.py` and the parse worker, which have one responsibility each.

@@ -46,6 +46,14 @@ indieweb.micropub\_requests module
    :show-inheritance:
    :undoc-members:
 
+indieweb.outbound\_history module
+---------------------------------
+
+.. automodule:: indieweb.outbound_history
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 indieweb.webmention\_microformats module
 ----------------------------------------
 

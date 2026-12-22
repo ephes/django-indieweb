@@ -11,7 +11,7 @@ from django.db import OperationalError
 from django.test import override_settings
 from django.utils import timezone
 
-from indieweb import senders
+from indieweb import outbound_history, senders
 from indieweb.models import WebmentionOutboundTarget
 from indieweb.senders import WebmentionSender
 
@@ -911,7 +911,7 @@ def test_send_webmentions_returns_receipts_when_history_recording_fails(sender, 
         requests.append(request)
         return httpx.Response(first_status if len(requests) == 1 else 201)
 
-    record = sender._record_outbound_target
+    record = outbound_history._record_attempt
 
     def record_history(**kwargs):
         if kwargs["target_url"] == target_url:
@@ -926,7 +926,7 @@ def test_send_webmentions_returns_receipts_when_history_recording_fails(sender, 
             patch.object(
                 sender, "send_webmention", side_effect=lambda *args, **kwargs: send(*args, client=client, **kwargs)
             ),
-            patch.object(sender, "_record_outbound_target", side_effect=record_history),
+            patch.object(outbound_history, "_record_attempt", side_effect=record_history),
         ):
             first, second = sender.send_webmentions(source_url, [target_url, next_target])
 
@@ -957,7 +957,7 @@ def test_resend_salmentions_returns_receipt_and_releases_only_its_claim_on_histo
     next_row = WebmentionOutboundTarget.objects.create(source_url=source_url, target_url=next_target)
     new_claim = uuid4()
     new_expiry = timezone.now() + timedelta(minutes=5)
-    record = sender._record_outbound_target
+    record = outbound_history._record_attempt
 
     def record_history(**kwargs):
         if kwargs["target_url"] == target:
@@ -966,7 +966,7 @@ def test_resend_salmentions_returns_receipt_and_releases_only_its_claim_on_histo
             raise OperationalError("Synthetic private database details")
         return record(**kwargs)
 
-    release_claim = sender._release_historical_claim
+    release_claim = outbound_history._clear_claim
 
     def release_after_replacement(claimed_row, claim):
         # A competing worker replaces the claim after the failed history write.
@@ -981,8 +981,8 @@ def test_resend_salmentions_returns_receipt_and_releases_only_its_claim_on_histo
         patch.object(
             sender, "send_webmention", side_effect=lambda *args, **kwargs: {"success": True, "status_code": 202}
         ) as send,
-        patch.object(sender, "_record_outbound_target", side_effect=record_history),
-        patch.object(sender, "_release_historical_claim", side_effect=release_after_replacement) as release,
+        patch.object(outbound_history, "_record_attempt", side_effect=record_history),
+        patch.object(outbound_history, "_clear_claim", side_effect=release_after_replacement) as release,
     ):
         first, second = sender.resend_salmentions(source_url, "")
 

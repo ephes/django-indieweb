@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import httpx
 import pytest
 
-from indieweb import processors, senders
+from indieweb import outbound_history, processors, senders
 from indieweb.log_redaction import redact_url
 from indieweb.models import Webmention
 from indieweb.processors import WebmentionProcessor
@@ -19,7 +19,7 @@ COUNT_SETTINGS = [
     (senders._sender_response_max_bytes, "INDIEWEB_WEBMENTION_RESPONSE_MAX_BYTES", 1024 * 1024, True),
     (senders._webmention_max_targets_per_source, "INDIEWEB_WEBMENTION_MAX_TARGETS_PER_SOURCE", 50, True),
     (senders._webmention_max_targets_per_host, "INDIEWEB_WEBMENTION_MAX_TARGETS_PER_HOST", 5, True),
-    (senders._salmention_max_consecutive_failures, "INDIEWEB_SALMENTION_MAX_CONSECUTIVE_FAILURES", 5, False),
+    (outbound_history._salmention_max_consecutive_failures, "INDIEWEB_SALMENTION_MAX_CONSECUTIVE_FAILURES", 5, False),
 ]
 
 
@@ -40,8 +40,8 @@ def test_integral_settings_and_explicit_none(settings, getter, name, default, op
 @pytest.mark.parametrize(
     "getter,name,default,optional",
     [
-        (senders._salmention_resend_cooldown, "INDIEWEB_SALMENTION_RESEND_COOLDOWN_SECONDS", 86400, False),
-        (senders._salmention_success_cutoff, "INDIEWEB_SALMENTION_SUCCESS_CUTOFF_SECONDS", 30 * 86400, True),
+        (outbound_history._salmention_resend_cooldown, "INDIEWEB_SALMENTION_RESEND_COOLDOWN_SECONDS", 86400, False),
+        (outbound_history._salmention_success_cutoff, "INDIEWEB_SALMENTION_SUCCESS_CUTOFF_SECONDS", 30 * 86400, True),
     ],
 )
 @pytest.mark.parametrize("value", [float("inf"), True, 1.5, 10**100, 86400 * 10**9, "7", None])

@@ -15,6 +15,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
+from indieweb import outbound_history
 from indieweb.models import WebmentionOutboundTarget, WebSubSubscription
 from indieweb.senders import OUTBOUND_FAILURE_ATTEMPTS_LIMIT, WebmentionSender
 from indieweb.websub import confirm_websub_verification, request_websub_subscription
@@ -419,7 +420,7 @@ def test_hub_can_verify_subscription_on_independent_connection(concurrent_databa
 
 
 def _record(*, success=False, **kwargs):
-    return WebmentionSender()._record_outbound_target(
+    return outbound_history._record_attempt(
         source_url="https://source.example/",
         target_url="https://target.example/",
         endpoint="https://endpoint.example/",
@@ -545,7 +546,7 @@ def test_history_failure_streak_uses_attempt_order(settings, order):
     assert row.last_successful_attempt_at == attempts[1]
     assert not row.last_success
     assert row.consecutive_failures == 1
-    assert WebmentionSender()._salmention_historical_skip_result(row, dry_run=False) is None
+    assert outbound_history.policy_skip_result(row, dry_run=False) is None
     assert WebmentionOutboundTarget.objects.filter(pk=row.pk).exists()
 
 
@@ -720,15 +721,15 @@ def test_failure_drop_cannot_delete_newer_success(monkeypatch, settings, phase):
     settings.INDIEWEB_SALMENTION_MAX_CONSECUTIVE_FAILURES = 1
     row = _record()
     sender = WebmentionSender()
-    original = sender._delete_failed_outbound_target
+    original = outbound_history._delete_failed_target
 
     def raced(stale):
         _record(success=True)
         return original(stale)
 
-    monkeypatch.setattr(sender, "_delete_failed_outbound_target", raced)
+    monkeypatch.setattr(outbound_history, "_delete_failed_target", raced)
     if phase == "before_attempt":
-        result = sender._salmention_historical_skip_result(row, dry_run=False)
+        result = outbound_history.policy_skip_result(row, dry_run=False)
         assert result["skip_reason"] == "history_changed"
         assert not result.get("dropped")
     else:
@@ -776,14 +777,14 @@ def test_concurrent_failure_drop_never_recreates_history(monkeypatch, settings):
     settings.INDIEWEB_SALMENTION_MAX_CONSECUTIVE_FAILURES = 1
     _record()
     sender = WebmentionSender()
-    original = sender._delete_failed_outbound_target
+    original = outbound_history._delete_failed_target
     discoveries = []
 
     def raced(stale):
         WebmentionOutboundTarget.objects.filter(pk=stale.pk).delete()
         return original(stale)
 
-    monkeypatch.setattr(sender, "_delete_failed_outbound_target", raced)
+    monkeypatch.setattr(outbound_history, "_delete_failed_target", raced)
     monkeypatch.setattr(sender, "discover_endpoint", lambda target, **kwargs: discoveries.append(target))
     results = sender.resend_salmentions("https://source.example/", "")
     assert discoveries == []
@@ -807,7 +808,7 @@ def test_history_write_error_keeps_caller_transaction_usable():
     with (
         patch.object(sender, "discover_endpoint", return_value="https://endpoint.example/"),
         patch.object(sender, "send_webmention", return_value={"success": True, "status_code": 202}),
-        patch.object(sender, "_record_outbound_target", side_effect=broken_history),
+        patch.object(outbound_history, "_record_attempt", side_effect=broken_history),
         patch("indieweb.senders.logger.warning") as warning,
     ):
         assert connection.in_atomic_block
@@ -837,8 +838,8 @@ def test_claim_release_error_keeps_caller_transaction_usable():
     with (
         patch.object(sender, "discover_endpoint", return_value="https://endpoint.example/"),
         patch.object(sender, "send_webmention", return_value={"success": True, "status_code": 202}),
-        patch.object(sender, "_record_outbound_target", side_effect=broken_query),
-        patch.object(sender, "_release_historical_claim", side_effect=broken_query) as release,
+        patch.object(outbound_history, "_record_attempt", side_effect=broken_query),
+        patch.object(outbound_history, "_clear_claim", side_effect=broken_query) as release,
     ):
         assert connection.in_atomic_block
         (result,) = sender.resend_salmentions(source, "")
@@ -865,7 +866,7 @@ def test_failure_drop_error_keeps_receipt_and_caller_transaction_usable(settings
     with (
         patch.object(sender, "discover_endpoint", side_effect=lambda url, **kwargs: None if url == failing else url),
         patch.object(sender, "send_webmention", return_value={"success": True, "status_code": 202}),
-        patch.object(sender, "_delete_failed_outbound_target", side_effect=broken_drop) as drop,
+        patch.object(outbound_history, "_delete_failed_target", side_effect=broken_drop) as drop,
     ):
         assert connection.in_atomic_block
         first, second = sender.resend_salmentions(source, "")

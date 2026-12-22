@@ -9,7 +9,7 @@ from django.db import OperationalError, connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
-from indieweb import senders
+from indieweb import outbound_history, senders
 from indieweb.models import WebmentionOutboundTarget
 from indieweb.senders import WebmentionSender
 
@@ -202,7 +202,7 @@ def test_delivery_error_survives_claim_cleanup_failure(monkeypatch, caplog, logg
     deliver = Mock(side_effect=delivery_error)
     release = Mock(side_effect=OSError("synthetic private cleanup detail"))
     monkeypatch.setattr(sender, "_deliver_source_target", deliver)
-    monkeypatch.setattr(sender, "_release_historical_claim", release)
+    monkeypatch.setattr(outbound_history, "_clear_claim", release)
     if logging_fails:
         monkeypatch.setattr(senders.logger, "warning", Mock(side_effect=OSError("synthetic log failure")))
 
@@ -219,10 +219,10 @@ def test_delivery_error_survives_claim_cleanup_failure(monkeypatch, caplog, logg
         assert "Failed to release Salmention resend claim" in caplog.text
         assert "synthetic private cleanup detail" not in caplog.text
 
-    _, skipped = sender._claim_historical_target(row, deadline=senders.time.monotonic() + 5)
+    _, skipped = outbound_history.claim_target(row, deadline=senders.time.monotonic() + 5)
     assert skipped is not None and skipped["skip_reason"] == "claimed"
     now = row.resend_claim_expires_at + timedelta(seconds=1)
-    new_claim, skipped = sender._claim_historical_target(row, deadline=senders.time.monotonic() + 5)
+    new_claim, skipped = outbound_history.claim_target(row, deadline=senders.time.monotonic() + 5)
     assert skipped is None and new_claim is not None and new_claim != old_claim
 
 
@@ -243,8 +243,8 @@ def test_unattempted_resend_survives_claim_cleanup_failure(monkeypatch, caplog):
     release = Mock(side_effect=OperationalError("synthetic private cleanup detail"))
     record = Mock()
     monkeypatch.setattr(sender, "_deliver_source_target", Mock(return_value=outcome))
-    monkeypatch.setattr(sender, "_release_historical_claim", release)
-    monkeypatch.setattr(sender, "_record_outbound_target", record)
+    monkeypatch.setattr(outbound_history, "_clear_claim", release)
+    monkeypatch.setattr(outbound_history, "_record_attempt", record)
 
     [result] = sender.resend_salmentions(SOURCE, "")
 
@@ -262,15 +262,14 @@ def test_unattempted_resend_survives_claim_cleanup_failure(monkeypatch, caplog):
 @pytest.mark.django_db
 def test_expired_claim_recovery_fences_old_completion():
     row = WebmentionOutboundTarget.objects.create(source_url=SOURCE, target_url="https://history.example/")
-    sender = WebmentionSender()
-    old, skipped = sender._claim_historical_target(row, deadline=senders.time.monotonic() + 5)
+    old, skipped = outbound_history.claim_target(row, deadline=senders.time.monotonic() + 5)
     assert skipped is None and old is not None
     WebmentionOutboundTarget.objects.filter(pk=row.pk).update(
         resend_claim_expires_at=timezone.now() - timedelta(seconds=1)
     )
-    new, skipped = sender._claim_historical_target(row, deadline=senders.time.monotonic() + 5)
+    new, skipped = outbound_history.claim_target(row, deadline=senders.time.monotonic() + 5)
     assert skipped is None and new != old
-    result = sender._record_outbound_target(
+    result = outbound_history._record_attempt(
         source_url=SOURCE,
         target_url=row.target_url,
         endpoint=None,
@@ -283,7 +282,7 @@ def test_expired_claim_recovery_fences_old_completion():
     assert result is None
     row.refresh_from_db()
     assert row.resend_claim == new and row.consecutive_failures == 0
-    result = sender._record_outbound_target(
+    result = outbound_history._record_attempt(
         source_url=SOURCE,
         target_url=row.target_url,
         endpoint="https://endpoint.example/",
@@ -300,10 +299,9 @@ def test_expired_claim_recovery_fences_old_completion():
 @pytest.mark.django_db
 def test_lease_expiring_during_write_reservation_cannot_settle(monkeypatch):
     row = WebmentionOutboundTarget.objects.create(source_url=SOURCE, target_url="https://history.example/")
-    sender = WebmentionSender()
     now = started = timezone.now()
     monkeypatch.setattr(senders.timezone, "now", lambda: now)
-    claim, skipped = sender._claim_historical_target(row, deadline=senders.time.monotonic() + 5)
+    claim, skipped = outbound_history.claim_target(row, deadline=senders.time.monotonic() + 5)
     assert claim is not None and skipped is None
     row.refresh_from_db()
     expiry = row.resend_claim_expires_at
@@ -321,7 +319,7 @@ def test_lease_expiring_during_write_reservation_cannot_settle(monkeypatch):
         return execute(sql, params, many, context)
 
     with connection.execute_wrapper(wait_for_writer):
-        completed = sender._record_outbound_target(
+        completed = outbound_history._record_attempt(
             source_url=SOURCE,
             target_url=row.target_url,
             endpoint="https://endpoint.example/",

@@ -20,6 +20,9 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   delivery, from the size check to the host hook, moved to `websub_delivery.py`;
   `websub_common.py` holds what both need. Loading the two host callables and
   reading the two byte limits exists once.
+- `senders.py` keeps discovery, delivery and target selection. Attempts, failure
+  streaks, resend claims and the resend policy moved to `outbound_history.py`,
+  the only place that changes `WebmentionOutboundTarget` rows.
 - All package-managed HTTP clients come from `http_client.new_outbound_client`,
   and `number_settings.py` reads positive integer settings for receiving and
   sending.

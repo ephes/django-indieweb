@@ -91,6 +91,7 @@ def test_published_modules_keep_their_logger(module_name: str) -> None:
         ("indieweb.body_limit", "indieweb.views"),
         ("indieweb.indieauth", "indieweb.views"),
         ("indieweb.micropub_media", "indieweb.views"),
+        ("indieweb.outbound_history", "indieweb.senders"),
         ("indieweb.webmention_microformats", "indieweb.processors"),
         ("indieweb.websub_common", "indieweb.websub"),
         ("indieweb.websub_delivery", "indieweb.websub"),
