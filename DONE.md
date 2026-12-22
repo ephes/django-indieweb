@@ -25,6 +25,18 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   `docs/api.rst`, `docs/indieauth.rst` and `docs/configuration.rst`.
 - Changelog: added Unreleased entries, including the migration note.
 
+### Lock patched Django versions for development
+
+- Ran `uv lock -P django`. Only Django changed: 5.2.18 to 5.2.20 (Python
+  3.11) and 6.1.2 to 6.1.4 (Python 3.12 and newer).
+- Compared both versions with the OSV database. The old Django versions
+  matched the same 11 advisories (one critical); 5.2.20 and 6.1.4 match none.
+- Validation: `uv lock --check`, `uv pip check` and the whole pytest suite
+  passed on Python 3.11 with Django 5.2.20 and on Python 3.14 with Django
+  6.1.4, as did mypy, Ruff and `sphinx-build -W`.
+- Documentation: no guide needed a change. Changelog: added an Unreleased
+  entry.
+
 ## 2026-12-12
 
 ### Update the development filelock constraint

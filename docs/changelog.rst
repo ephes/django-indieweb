@@ -37,6 +37,10 @@ Unreleased
 * Accept an IndieAuth ``state`` of up to 1024 instead of 32 characters. **This
   release needs a migration** (``0034_auth_state_length``).
 
+* Lock Django 5.2.20 (Python 3.11) and 6.1.4 (Python 3.12 and newer) for
+  development, which fixes 11 published Django advisories, one of them
+  critical. Runtime dependencies are unchanged.
+
 * Raise the development constraint for filelock to 4.3.0 and lock 4.5.2
   to address 30 Dependabot alerts. Runtime dependencies are unchanged.
 
