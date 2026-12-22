@@ -7,6 +7,7 @@ and includes basic implementations for testing and development.
 
 import json
 from abc import ABC, abstractmethod
+from collections.abc import Collection
 from copy import deepcopy
 from dataclasses import dataclass, field
 from threading import Lock
@@ -79,7 +80,17 @@ class MicropubContentHandler(ABC):
     up by exact identifiers (never substring matches), and never join them to
     filesystem or storage paths. See "Handler URL contract" in the Micropub
     documentation.
+
+    Name the ``post-status`` and ``visibility`` values the handler really
+    honours in ``supported_post_statuses`` and ``supported_visibilities``. The
+    endpoint then refuses creates and updates with any other value before it
+    stores a file or calls the handler. ``None`` checks nothing: the handler
+    must look at both properties itself, or it publishes drafts and private
+    posts.
     """
+
+    supported_post_statuses: Collection[str] | None = None
+    supported_visibilities: Collection[str] | None = None
 
     @abstractmethod
     def create_entry(self, properties: dict[str, list[Any]], user: "AbstractBaseUser") -> MicropubEntry:

@@ -4,6 +4,20 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-22
 
+### Refuse Micropub statuses and visibilities a site does not honour
+
+- `MicropubContentHandler.supported_post_statuses` and
+  `supported_visibilities` name the values a handler honours. The endpoint
+  refuses all others in creates and in `replace`/`add` updates before storage
+  and handler calls, with a Micropub JSON error. The default `None` keeps the
+  previous behaviour. Form creates forward `visibility`, and two different
+  values for one property are refused.
+- The bundled blog and static-site examples declare what they support.
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W` and the
+  Micropub test files passed.
+- Documentation: updated `docs/micropub.rst` and `docs/api.rst`. Changelog:
+  added Unreleased entries.
+
 ### Let sites clean Micropub media uploads before storage
 
 - `INDIEWEB_MEDIA_SANITIZER` names an optional callable that returns the file

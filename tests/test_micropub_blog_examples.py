@@ -34,11 +34,12 @@ def test_blog_example_refuses_draft_creates(client, settings, example_posts, han
     url = reverse("indieweb:micropub")
     post = {"h": "entry", "content": "Synthetic draft post"}
 
-    response = client.post(url, {**post, "post-status": "draft"}, headers=headers)
-    assert response.status_code == 400
-    assert response.content == b"invalid_request"
-    assert "Location" not in response
-    assert not example_posts.objects.exists()
+    for refused in ({"post-status": "draft"}, {"visibility": "private"}):
+        response = client.post(url, {**post, **refused}, headers=headers)
+        assert response.status_code == 400
+        assert response.json()["error"] == "invalid_request"
+        assert "Location" not in response
+        assert not example_posts.objects.exists()
 
     config = client.get(url, {"q": "config"}, headers=headers)
     assert config.status_code == 200

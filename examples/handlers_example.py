@@ -43,13 +43,15 @@ class SimpleBlogHandler(MicropubContentHandler):
     from Micropub requests.
     """
 
+    # The model stores no status, so every post is public. The endpoint refuses
+    # drafts and private posts instead of publishing them.
+    supported_post_statuses = ("published",)
+    supported_visibilities = ("public",)
+
     def create_entry(self, properties: dict[str, list[Any]], user: User) -> MicropubEntry:
         import uuid
 
         from django.utils.text import slugify
-
-        if properties.get("post-status", ["published"]) != ["published"]:
-            raise ValueError("This example only supports published posts")
 
         # Extract content
         content = properties.get("content", [""])[0]
@@ -166,6 +168,10 @@ class ExistingBlogIntegrationHandler(MicropubContentHandler):
     Example showing how to integrate with an existing blog system
     that has its own models and URL structure.
     """
+
+    # Add "draft" or "private" only when your system keeps such posts back.
+    supported_post_statuses = ("published",)
+    supported_visibilities = ("public",)
 
     def create_entry(self, properties: dict[str, list[Any]], user: User) -> MicropubEntry:
         # Import your existing models

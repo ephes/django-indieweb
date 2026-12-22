@@ -6,6 +6,19 @@ Changelog
 Unreleased
 ----------
 
+* Let Micropub handlers name the ``post-status`` and ``visibility`` values they
+  honour in ``supported_post_statuses`` and ``supported_visibilities``. The
+  endpoint refuses creates and updates with any other value with ``400`` and an
+  ``error_description``, before it stores a file or calls the handler. Both
+  default to ``None``, which checks nothing as before. **Handlers that do not
+  look at both properties publish drafts and private posts; set both
+  attributes.**
+
+* Micropub form creates now forward ``visibility`` to the handler; it used to be
+  dropped, so a site could not see that a post was meant to be private.
+  ``post-status[]`` and ``visibility[]`` are read like the plain names, and two
+  different values for one of them are refused with ``400``.
+
 * Add ``INDIEWEB_MEDIA_SANITIZER``, an optional callable that cleans or refuses
   Micropub media uploads before they are stored, for example to remove the GPS
   position of a photo. Without it, uploads are stored unchanged as before.

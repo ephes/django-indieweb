@@ -730,6 +730,8 @@ Creates a new post using the configured content handler.
   including ``mp-syndicate-to[]`` array notation in form data
 - ``post-status`` - Submitted publication status such as ``draft`` or
   ``published``, preserved for the configured handler
+- ``visibility`` - Submitted visibility such as ``public`` or ``private``,
+  preserved for the configured handler
 
 **Form-Encoded Example:**
 
@@ -803,7 +805,8 @@ continues to require the exact ``media`` scope.
 
 Form-encoded creates normalize forwarded properties to arrays. Single
 ``mp-slug``, ``mp-channel``, ``mp-photo-alt``, ``mp-syndicate-to``, and
-``post-status`` form values become one-item arrays in the handler properties.
+``post-status`` form values become one-item arrays in the handler properties,
+and so does ``visibility``.
 ``mp-channel[]``, ``mp-photo-alt[]``, and ``mp-syndicate-to[]`` preserve all
 submitted values as arrays. Only ``category`` is comma-split; command
 properties are not comma-split.
@@ -817,7 +820,10 @@ These values are preserved, not executed. django-indieweb does not generate
 slugs from ``mp-slug``, choose or route publication by ``mp-channel``, attach
 ``mp-photo-alt`` to stored files or media metadata, cross-post or enqueue
 syndication from ``mp-syndicate-to``, or implement draft storage from
-``post-status``. Host code owns those behaviors.
+``post-status``. Host code owns those behaviors. A handler that sets
+``supported_post_statuses`` or ``supported_visibilities`` never sees another
+value: the endpoint answers ``400`` before it stores a file (see
+:doc:`micropub`).
 
 Server-managed properties
 ~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -831,8 +837,8 @@ before ``MicropubContentHandler.create_entry()`` is called. Rejected
 or either ``delete`` shape names one of these properties.
 
 Command and extension properties such as ``mp-slug``, ``mp-channel``,
-``mp-photo-alt``, ``mp-syndicate-to``, and ``post-status`` remain handler-owned
-and are not part of this deny-list.
+``mp-photo-alt``, ``mp-syndicate-to``, ``post-status``, and ``visibility``
+remain handler-owned and are not part of this deny-list.
 
 **Response:**
 

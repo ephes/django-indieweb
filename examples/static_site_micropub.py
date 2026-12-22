@@ -190,6 +190,10 @@ def _validate_document_path(path: PurePosixPath) -> None:
 class StaticSiteMicropubHandler(MicropubContentHandler):
     """Base example for handlers that create static-site documents."""
 
+    # The site generator has to leave out documents with the status "draft".
+    supported_post_statuses = ("published", "draft")
+    supported_visibilities = ("public",)
+
     def __init__(self, *, mapper: StaticSitePostMapper) -> None:
         self.mapper = mapper
 

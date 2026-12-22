@@ -65,6 +65,9 @@ handler:
    class BlogPostMicropubHandler(MicropubContentHandler):
        # Set this to your canonical public origin, without a trailing slash.
        public_origin = 'https://blog.example'
+       # The endpoint refuses every other value, such as drafts and private posts.
+       supported_post_statuses = ('published',)
+       supported_visibilities = ('public',)
 
        def _get_post_from_url(self, url, user, posts=None):
            try:
@@ -82,9 +85,6 @@ handler:
                raise ValueError('Post not found or not owned') from exc
 
        def create_entry(self, properties, user):
-           if properties.get('post-status', ['published']) != ['published']:
-               raise ValueError('This handler only supports published posts')
-
            # Extract properties
            content = properties.get('content', [''])[0]
            name = properties.get('name', [''])[0]
@@ -211,7 +211,8 @@ front matter. It uses ``mp-slug`` when present, falls back to
 title/content-derived slugs, stores common fields such as title, date, tags,
 post status, photos, channel and syndication requests in front matter, and
 preserves the original Micropub properties for host code that wants to
-reconstruct source responses later.
+reconstruct source responses later. A draft gets ``status: draft``, which your
+site generator must leave out; other visibilities than ``public`` are refused.
 
 For a Jekyll- or Eleventy-style layout, configure the mapper with a posts
 directory such as ``_posts`` and a date-prefixed filename. For Hugo-style
@@ -436,6 +437,8 @@ Common h-entry properties are supported:
 - ``mp-syndicate-to`` - Requested host-defined syndication target UID(s)
 - ``post-status`` - Submitted publication status such as ``draft`` or
   ``published``
+- ``visibility`` - Submitted visibility: ``public``, ``unlisted`` or
+  ``private``
 
 URL-valued create properties are validated before handler dispatch. ``photo``,
 ``audio``, ``video``, ``in-reply-to``, ``like-of``, ``repost-of``,
@@ -485,12 +488,39 @@ host-specific decisions. It does not execute those commands itself: it does
 not generate slugs, choose or route channels, attach ``mp-photo-alt`` to stored
 files, cross-post, enqueue syndication, or implement draft storage.
 
+A handler that ignores ``post-status`` or ``visibility`` publishes a post its
+author meant to keep back. Name the values your handler really honours; the
+endpoint then refuses all others:
+
+.. code:: python
+
+   class MyMicropubHandler(MicropubContentHandler):
+       supported_post_statuses = ("published", "draft")
+       supported_visibilities = ("public",)
+
+The check covers form and JSON creates and the ``replace`` and ``add``
+operations of an update. It runs before an uploaded file is stored and before
+the handler is called. The answer is ``400`` with a JSON body as in Micropub
+section 3.8. It names the supported values, never the submitted one:
+
+.. code:: json
+
+   {
+     "error": "invalid_request",
+     "error_description": "The visibility value is not supported, nothing was saved. Supported: public"
+   }
+
+A request without the property, or with an empty value in a form, is not
+refused: both properties then have their default, ``published`` and ``public``.
+Both attributes are ``None`` in ``MicropubContentHandler``. The endpoint then
+checks nothing and forwards the values, and the handler must look at them
+itself. A form that sends two different values for one of the properties is
+always refused.
+
 The model-backed ``SimpleBlogHandler`` and ``DraftAwareBlogHandler`` examples
-in ``examples/handlers_example.py`` accept published creates and refuse
-drafts with ``400 invalid_request`` before saving a post. Their Micropub
-configuration omits draft capability. To enable it in an adapted handler,
-save drafts in a state that keeps them out of public views, feeds, and
-syndication before advertising support.
+in ``examples/handlers_example.py`` support only published, public posts. To
+accept drafts in an adapted handler, save them in a state that keeps them out
+of public views, feeds, and syndication before naming ``draft`` as supported.
 
 Form-encoded creates normalize submitted command values to property arrays.
 Single values become one-item arrays:
@@ -589,8 +619,9 @@ form, such as ``"delete": ["uid"]``, and the value-specific map form, such as
 ``"delete": {"author": [...]}``.
 
 Command and extension properties remain allowed and handler-owned:
-``mp-slug``, ``mp-channel``, ``mp-photo-alt``, ``mp-syndicate-to``, and
-``post-status`` are preserved for host code rather than denied by this gate.
+``mp-slug``, ``mp-channel``, ``mp-photo-alt``, ``mp-syndicate-to``,
+``post-status``, and ``visibility`` are preserved for host code rather than
+denied by this gate.
 ``mp-slug`` values are sanitized before they reach the handler: path
 separators, control characters, and leading dots are stripped, and an empty
 result is omitted.

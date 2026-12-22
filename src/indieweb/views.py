@@ -300,7 +300,6 @@ MICROPUB_FORM_CREATE_PROPERTIES = (
     "mp-channel",
     "mp-photo-alt",
     "mp-syndicate-to",
-    "post-status",
 )
 MICROPUB_FORM_CREATE_LIST_PROPERTIES = (
     "content",
@@ -312,6 +311,11 @@ MICROPUB_FORM_CREATE_LIST_PROPERTIES = (
     "mp-photo-alt",
     "mp-syndicate-to",
 )
+# Who may see a post: the property and the handler attribute naming its supported values.
+MICROPUB_PUBLICATION_PROPERTIES = {
+    "post-status": "supported_post_statuses",
+    "visibility": "supported_visibilities",
+}
 MICROPUB_DEFAULT_SERVER_MANAGED_PROPERTIES = frozenset({"uid", "author"})
 MICROPUB_URL_CREATE_PROPERTIES = frozenset(
     {"photo", "audio", "video", "in-reply-to", "like-of", "repost-of", "bookmark-of", "syndication"}
@@ -470,6 +474,10 @@ class _MicropubInvalidProperties(ValueError):
 
 class _MicropubUnsupportedFileField(ValueError):
     """A multipart create with a file in a field that cannot be stored."""
+
+
+class _MicropubUnsupportedPublication(ValueError):
+    """A ``post-status`` or ``visibility`` the site cannot honour; the message goes to the client."""
 
 
 class _MicropubMediaUploadError(Exception):
@@ -2661,11 +2669,46 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
                     properties[property_name] = [value]
         return properties
 
+    @staticmethod
+    def _parse_form_publication_property(request: HttpRequest, name: str) -> dict[str, Any]:
+        """Parse ``post-status`` or ``visibility``, refusing two different values for one post."""
+        submitted = [*request.POST.getlist(name), *request.POST.getlist(f"{name}[]")]
+        values = list(dict.fromkeys(value for value in submitted if value))
+        if len(values) > 1:
+            raise _MicropubUnsupportedPublication(f"{name} must have one value")
+        return {name: values} if values else {}
+
+    @staticmethod
+    def _check_publication_properties(properties: dict[str, Any]) -> None:
+        """Raise ``_MicropubUnsupportedPublication`` for a value the handler does not declare as supported."""
+        submitted = [name for name in MICROPUB_PUBLICATION_PROPERTIES if name in properties]
+        if not submitted:
+            return
+        handler = get_micropub_handler()
+        for name in submitted:
+            supported = getattr(handler, MICROPUB_PUBLICATION_PROPERTIES[name], None)
+            if supported is None:
+                continue
+            values = properties[name]
+            if not isinstance(values, list) or len(values) > 1:
+                raise _MicropubUnsupportedPublication(f"{name} must be an array with one value")
+            if any(not isinstance(value, str) or value not in supported for value in values):
+                raise _MicropubUnsupportedPublication(
+                    f"The {name} value is not supported, nothing was saved. Supported: {', '.join(sorted(supported))}"
+                )
+
+    @staticmethod
+    def _unsupported_publication_response(exc: _MicropubUnsupportedPublication) -> HttpResponse:
+        """Return the Micropub JSON error; its description names no submitted value."""
+        return JsonResponse({"error": "invalid_request", "error_description": str(exc)}, status=400)
+
     def _parse_form_request(self, request: HttpRequest) -> dict[str, Any]:
         """Parse form-encoded Micropub request.
 
-        Raises ``_MicropubUnsupportedFileField`` before anything is stored when
-        a file arrives outside ``photo``, so a file is never dropped silently.
+        Raises before anything is stored: ``_MicropubUnsupportedFileField`` when
+        a file arrives outside ``photo``, so a file is never dropped silently,
+        and ``_MicropubUnsupportedPublication`` for a ``post-status`` or
+        ``visibility`` the handler does not support.
         """
         if any(self._normalized_property_name(name) != "photo" for name in request.FILES):
             raise _MicropubUnsupportedFileField("Micropub file uploads are only supported for photo")
@@ -2681,6 +2724,10 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             if list_props:
                 properties.update(list_props)
 
+        for prop in MICROPUB_PUBLICATION_PROPERTIES:
+            properties.update(self._parse_form_publication_property(request, prop))
+        self._check_publication_properties(properties)
+
         photo_uploads = [*request.FILES.getlist("photo"), *request.FILES.getlist("photo[]")]
         for media_url in _store_micropub_media_uploads(
             request, photo_uploads, owned_names=getattr(self, "_create_upload_names", None)
@@ -2693,7 +2740,9 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
     def parse_request_data(self, request: HttpRequest) -> dict[str, Any]:
         """Parse Micropub data from either form-encoded or JSON request."""
         if _request_content_type(request) == "application/json":
-            return self._parse_json_request(request)
+            properties = self._parse_json_request(request)
+            self._check_publication_properties(properties)
+            return properties
         else:
             return self._parse_form_request(request)
 
@@ -3003,13 +3052,19 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         return True
 
     def _create_parse_error_response(
-        self, exc: _MicropubMediaUploadError | _MicropubInvalidProperties | _MicropubUnsupportedFileField
+        self,
+        exc: _MicropubMediaUploadError
+        | _MicropubInvalidProperties
+        | _MicropubUnsupportedFileField
+        | _MicropubUnsupportedPublication,
     ) -> HttpResponse:
         """Map a create-request parsing failure to its error response."""
         if isinstance(exc, _MicropubMediaUploadError):
             return _micropub_media_upload_error_response(exc)
         if isinstance(exc, _MicropubUnsupportedFileField):
             return HttpResponse("invalid_request: file uploads are only supported for photo", status=400)
+        if isinstance(exc, _MicropubUnsupportedPublication):
+            return self._unsupported_publication_response(exc)
         return self._invalid_request()
 
     def _create_properties_valid(self, request: HttpRequest, properties: dict[str, Any]) -> bool:
@@ -3018,6 +3073,19 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         if self._properties_have_invalid_url_property(request, properties):
             return False
         return self._normalize_slug_property(properties)
+
+    def _update_property_error(self, request: HttpRequest, updates: dict[str, Any]) -> HttpResponse | None:
+        """Return the error for an update of server-managed, invalid or unsupported property values."""
+        if self._updates_have_server_managed_property(updates):
+            return self._invalid_request()
+        if self._updates_have_invalid_url_property(request, updates):
+            return self._invalid_request()
+        try:
+            for operation in ("replace", "add"):
+                self._check_publication_properties(updates.get(operation, {}))
+        except _MicropubUnsupportedPublication as exc:
+            return self._unsupported_publication_response(exc)
+        return None
 
     def _handle_update(self, request: HttpRequest) -> HttpResponse:
         """Dispatch ``action=update``. JSON-only; validates the body shape before forwarding.
@@ -3037,10 +3105,9 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         updates = self._validate_update_operations(payload)
         if updates is None:
             return self._invalid_request()
-        if self._updates_have_server_managed_property(updates):
-            return self._invalid_request()
-        if self._updates_have_invalid_url_property(request, updates):
-            return self._invalid_request()
+        property_error = self._update_property_error(request, updates)
+        if property_error is not None:
+            return property_error
         handler = get_micropub_handler()
         url = self._entry_handler_url(request, handler, url)
         try:
@@ -3343,7 +3410,12 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             # Parse properties from request
             try:
                 properties = self.parse_request_data(request)
-            except (_MicropubMediaUploadError, _MicropubInvalidProperties, _MicropubUnsupportedFileField) as exc:
+            except (
+                _MicropubMediaUploadError,
+                _MicropubInvalidProperties,
+                _MicropubUnsupportedFileField,
+                _MicropubUnsupportedPublication,
+            ) as exc:
                 return self._create_parse_error_response(exc)
             if not self._create_properties_valid(request, properties):
                 return self._invalid_request()
