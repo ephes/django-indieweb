@@ -16,6 +16,10 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   `webmention_urls.py`, and reading an entry, its author, date and replies to
   `webmention_microformats.py`, with one tree walk instead of four. The unused
   plain-text link check is gone.
+- `websub.py` keeps publishing, subscriptions, leases and retention. Receiving a
+  delivery, from the size check to the host hook, moved to `websub_delivery.py`;
+  `websub_common.py` holds what both need. Loading the two host callables and
+  reading the two byte limits exists once.
 - All package-managed HTTP clients come from `http_client.new_outbound_client`,
   and `number_settings.py` reads positive integer settings for receiving and
   sending.

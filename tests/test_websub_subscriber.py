@@ -1752,7 +1752,7 @@ def test_callback_post_omits_body_digest_for_legacy_hook(client, settings, subsc
 
 def test_hook_accepts_body_digest_handles_inspect_failures():
     """Callables that ``inspect.signature`` cannot introspect fall back to legacy."""
-    from indieweb.websub import _hook_accepts_body_digest
+    from indieweb.websub_delivery import _hook_accepts_body_digest
 
     # Many builtins (e.g. ``range``) raise ``ValueError`` from ``inspect.signature``
     # on older runtimes; on others they may succeed. Force the failure path
@@ -1770,7 +1770,7 @@ def test_hook_accepts_body_digest_handles_inspect_failures():
 
 def test_hook_accepts_body_digest_detects_explicit_parameter():
     """A function with an explicit ``body_digest`` parameter advertises it."""
-    from indieweb.websub import _hook_accepts_body_digest
+    from indieweb.websub_delivery import _hook_accepts_body_digest
 
     def hook(*, subscription_id, hub_url, topic_url, body, headers, body_digest):  # type: ignore[no-untyped-def]
         pass
@@ -1780,7 +1780,7 @@ def test_hook_accepts_body_digest_detects_explicit_parameter():
 
 def test_hook_accepts_body_digest_detects_var_keyword():
     """A function that takes ``**kwargs`` is treated as accepting ``body_digest``."""
-    from indieweb.websub import _hook_accepts_body_digest
+    from indieweb.websub_delivery import _hook_accepts_body_digest
 
     def hook(**kwargs):  # type: ignore[no-untyped-def]
         pass
@@ -1790,7 +1790,7 @@ def test_hook_accepts_body_digest_detects_var_keyword():
 
 def test_hook_accepts_body_digest_rejects_legacy_signature():
     """A function with neither ``body_digest`` nor ``**kwargs`` is treated as legacy."""
-    from indieweb.websub import _hook_accepts_body_digest
+    from indieweb.websub_delivery import _hook_accepts_body_digest
 
     def hook(*, subscription_id, hub_url, topic_url, body, headers):  # type: ignore[no-untyped-def]
         pass

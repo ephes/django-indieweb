@@ -9,7 +9,8 @@ Unreleased
 * Split the largest modules by responsibility: IndieAuth rules, the request
   body cap, Micropub uploads and Micropub request parsing now live beside
   ``indieweb.views``, Webmention URL spellings and microformats reading beside
-  ``indieweb.processors``. Behaviour, settings, URLs and logger names are unchanged,
+  ``indieweb.processors``, and receiving WebSub deliveries beside
+  ``indieweb.websub``. Behaviour, settings, URLs and logger names are unchanged,
   and every public name stays importable from its old module. Code that patches
   or imports underscore-prefixed names has to follow them to their new module.
 

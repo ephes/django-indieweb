@@ -28,7 +28,7 @@ def test_many_signatures_hash_the_body_once(valid_position, settings):
         "X-Hub-Signature-256": ", ".join(candidates),
         "X-Hub-Signature": "sha1=" + hmac.new(b"synthetic-secret", body, hashlib.sha1).hexdigest(),
     }
-    with patch("indieweb.websub.hmac.new", wraps=hmac.new) as new:
+    with patch("indieweb.websub_delivery.hmac.new", wraps=hmac.new) as new:
         if valid_position is None:
             with pytest.raises(ValueError, match="HMAC"):
                 validate_websub_delivery_signature(row, body, headers)

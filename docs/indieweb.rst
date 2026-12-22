@@ -86,6 +86,14 @@ indieweb.websub module
    :show-inheritance:
    :undoc-members:
 
+indieweb.websub\_delivery module
+--------------------------------
+
+.. automodule:: indieweb.websub_delivery
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 indieweb.views module
 ---------------------
 

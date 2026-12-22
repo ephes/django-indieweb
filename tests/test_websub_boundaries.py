@@ -228,7 +228,7 @@ def test_numeric_request_strings_remain_supported():
 
 @pytest.mark.parametrize("value", [False, True, 0.5, 1.5, float("inf"), 10**1000])
 def test_malformed_replay_counts_keep_default_protection(settings, value):
-    from indieweb.websub import _delivery_replay_history_max, _delivery_replay_window_seconds
+    from indieweb.websub_delivery import _delivery_replay_history_max, _delivery_replay_window_seconds
 
     settings.INDIEWEB_WEBSUB_DELIVERY_REPLAY_HISTORY_MAX = value
     settings.INDIEWEB_WEBSUB_DELIVERY_REPLAY_WINDOW_SECONDS = value

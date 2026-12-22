@@ -210,7 +210,7 @@ def test_transition_waits_for_delivery_admission(active_subscription, concurrent
 
     from django.test import Client
 
-    from indieweb import websub
+    from indieweb import websub_delivery
 
     checked = Event()
     release = Event()
@@ -219,7 +219,7 @@ def test_transition_waits_for_delivery_admission(active_subscription, concurrent
     errors = []
     responses = []
     raw_connections = []
-    original = websub.validate_websub_delivery_signature
+    original = websub_delivery.validate_websub_delivery_signature
 
     def validate(*args, **kwargs):
         result = original(*args, **kwargs)
@@ -254,7 +254,7 @@ def test_transition_waits_for_delivery_admission(active_subscription, concurrent
         finally:
             connections.close_all()
 
-    monkeypatch.setattr(websub, "validate_websub_delivery_signature", validate)
+    monkeypatch.setattr(websub_delivery, "validate_websub_delivery_signature", validate)
     receiver = Thread(target=receive, daemon=True)
     writer = Thread(target=rotate, daemon=True)
     receiver.start()
