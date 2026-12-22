@@ -1,10 +1,12 @@
 import json
 from datetime import timedelta
 from tempfile import SpooledTemporaryFile
+from unittest.mock import patch
 from urllib.parse import urlparse
 
 import pytest
 from django.contrib.auth.models import User
+from django.core.files.base import ContentFile
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.urls import reverse
@@ -1507,3 +1509,107 @@ def test_media_allowlist_applies_to_the_declared_recording_type(client, settings
     )
 
     assert response.status_code == 415
+
+
+PRIVATE_DETAIL = "private detail"
+
+
+def _replacing_sanitizer(upload):
+    return ContentFile(upload.read().replace(b"jpeg", b"clean"))
+
+
+def _keeping_sanitizer(upload):
+    upload.read()
+    return upload
+
+
+def _refusing_sanitizer(upload):
+    if b"refuse" in upload.read():
+        raise ValueError(PRIVATE_DETAIL)
+    return upload
+
+
+def _crashing_sanitizer(upload):
+    raise RuntimeError(PRIVATE_DETAIL)
+
+
+def _wrong_type_sanitizer(upload):
+    return upload.read()
+
+
+def _post_media(client, route, token, *uploads):
+    """Upload through the media endpoint or as photos of a multipart create."""
+    if route == "media":
+        data = {"file": uploads[0]}
+    else:
+        data = {"h": "entry", "content": "A photo", "photo": list(uploads)}
+    return client.post(reverse(f"indieweb:{route}"), data=data, Authorization=f"Bearer {token.key}")
+
+
+@pytest.fixture
+def stored_media(settings, tmp_path):
+    settings.MEDIA_ROOT = str(tmp_path)
+    return lambda: [path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["media", "micropub"])
+@pytest.mark.parametrize(
+    ("sanitizer", "expected"),
+    [
+        (None, JPEG_BYTES),
+        ("_replacing_sanitizer", JPEG_BYTES.replace(b"jpeg", b"clean")),
+        ("_keeping_sanitizer", JPEG_BYTES),
+    ],
+)
+def test_media_sanitizer_decides_what_is_stored(client, settings, user, stored_media, route, sanitizer, expected):
+    settings.INDIEWEB_MEDIA_SANITIZER = sanitizer and f"{__name__}.{sanitizer}"
+    saved_types = []
+    save = default_storage.save
+
+    def record_type(name, content, **kwargs):
+        saved_types.append(content.content_type)
+        return save(name, content, **kwargs)
+
+    with patch.object(default_storage, "save", record_type):
+        response = _post_media(client, route, _make_token(user, "media create"), _upload())
+
+    assert response.status_code == 201
+    assert stored_media() == [expected]
+    assert saved_types == ["image/jpeg"]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("route", ["media", "micropub"])
+@pytest.mark.parametrize(
+    ("sanitizer", "status"),
+    [
+        (f"{__name__}._refusing_sanitizer", 415),
+        (f"{__name__}._crashing_sanitizer", 500),
+        (f"{__name__}._wrong_type_sanitizer", 500),
+        (f"{__name__}._missing_sanitizer", 500),
+    ],
+)
+def test_media_sanitizer_failure_stores_nothing(
+    client, settings, user, stored_media, caplog, route, sanitizer, status
+):
+    settings.INDIEWEB_MEDIA_SANITIZER = sanitizer
+    refused = _upload(content=JPEG_BYTES + b"refuse")
+
+    response = _post_media(client, route, _make_token(user, "media create"), refused)
+
+    assert response.status_code == status
+    assert response.content == (b"invalid_request" if status == 415 else b"")
+    assert stored_media() == []
+    assert PRIVATE_DETAIL not in caplog.text
+
+
+@pytest.mark.django_db
+def test_media_sanitizer_refusal_stores_no_other_photo_of_the_request(client, settings, user, stored_media):
+    settings.INDIEWEB_MEDIA_SANITIZER = f"{__name__}._refusing_sanitizer"
+    refused = _upload(content=JPEG_BYTES + b"refuse")
+
+    response = _post_media(client, "micropub", _make_token(user, "create media"), _upload(), refused)
+
+    assert response.status_code == 415
+    assert stored_media() == []

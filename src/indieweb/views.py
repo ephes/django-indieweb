@@ -12,7 +12,7 @@ import re
 import uuid
 from collections.abc import Callable, Mapping
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from email.message import Message
 from pathlib import PurePath
@@ -27,6 +27,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.views import redirect_to_login
 from django.contrib.sites.models import Site
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
+from django.core.files.base import File
 from django.core.files.storage import default_storage
 from django.core.files.uploadedfile import UploadedFile
 from django.core.paginator import Paginator
@@ -667,6 +668,28 @@ def _snapshot_micropub_media_upload(upload: UploadedFile, stack: ExitStack, rema
     return UploadedFile(file=snapshot, name=upload.name, content_type=upload.content_type, size=size)
 
 
+def _sanitize_micropub_media_upload(validated_upload: _ValidatedMicropubMediaUpload) -> _ValidatedMicropubMediaUpload:
+    """Return the upload as ``INDIEWEB_MEDIA_SANITIZER`` wants it stored; any failure stores nothing."""
+    sanitizer_path = getattr(settings, "INDIEWEB_MEDIA_SANITIZER", None)
+    if not sanitizer_path:
+        return validated_upload
+    upload = validated_upload.upload
+    try:
+        sanitized = import_string(sanitizer_path)(upload)
+    except ValueError as exc:
+        logger.warning("INDIEWEB_MEDIA_SANITIZER refused a Micropub media upload")
+        raise _MicropubMediaUploadError(415) from exc
+    if not isinstance(sanitized, File):
+        raise TypeError("INDIEWEB_MEDIA_SANITIZER must return a File")
+    if sanitized is not upload:
+        # Storage backends read the media type from the file they are given.
+        sanitized = UploadedFile(
+            file=sanitized, name=upload.name, content_type=upload.content_type, size=sanitized.size
+        )
+    sanitized.seek(0)
+    return replace(validated_upload, upload=sanitized)
+
+
 def _validate_micropub_media_uploads(
     uploads: list[UploadedFile], stack: ExitStack
 ) -> list[_ValidatedMicropubMediaUpload]:
@@ -683,7 +706,7 @@ def _validate_micropub_media_uploads(
         snapshot = _snapshot_micropub_media_upload(upload, stack, remaining)
         if remaining is not None:
             remaining -= snapshot.size or 0
-        validated.append(_validate_micropub_media_upload(snapshot))
+        validated.append(_sanitize_micropub_media_upload(_validate_micropub_media_upload(snapshot)))
     return validated
 
 

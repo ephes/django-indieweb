@@ -751,6 +751,35 @@ separate origin where possible and add defensive response headers such as
 ``X-Content-Type-Options: nosniff`` and ``Content-Disposition: attachment``
 for non-image or otherwise risky media.
 
+INDIEWEB_MEDIA_SANITIZER
+~~~~~~~~~~~~~~~~~~~~~~~~
+
+Optional dotted path to a callable ``(upload: UploadedFile) -> File`` that
+returns the file to store. Use it to remove metadata such as the GPS position
+of a photo: django-indieweb itself stores uploads byte for byte, and they are
+usually public.
+
+**Default:** ``None`` (uploads are stored unchanged)
+
+The callable runs for every file sent to ``/indieweb/media/`` and for every
+``photo`` file part of a multipart create request, after the size and type
+checks and before anything is stored. ``upload.content_type`` is the type the
+client declared; it has been compared with the file's signature. Return
+``upload`` to keep a file as it is, or another Django ``File`` in the same
+format: the stored suffix and media type stay those of the upload.
+
+Raise ``ValueError`` to refuse a file. The request is then answered with HTTP
+415 and body ``invalid_request``. Any other exception, a path that cannot be
+imported or a return value that is not a ``File`` is answered with HTTP 500.
+In all of these cases no file of the request is stored and no post is created.
+
+**Example:**
+
+.. code-block:: python
+
+   # settings.py
+   INDIEWEB_MEDIA_SANITIZER = "myapp.media.remove_location"
+
 .. _micropub-query-limits:
 
 Micropub Source and Media Query Limits

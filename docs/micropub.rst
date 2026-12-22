@@ -692,6 +692,10 @@ The media endpoint and multipart create uploads share these safety settings:
 - ``INDIEWEB_MEDIA_ALLOWED_TYPES`` defaults to common image, audio, and video
   MIME types. Other content types return ``415 invalid_request`` before
   storage is called.
+- ``INDIEWEB_MEDIA_SANITIZER`` is unset by default, so files are stored with
+  all their metadata, including the GPS position in a phone photo. Name a
+  callable to clean or refuse uploads before they are stored, see
+  :doc:`configuration`.
 
 Media validation sniffs the actual file content before storage, compares the
 sniffed type with the submitted part ``Content-Type`` and filename suffix, and
@@ -1434,8 +1438,8 @@ The Micropub endpoint returns the following HTTP status codes:
 - ``413 Payload Too Large`` - Media endpoint or multipart create upload exceeded
   ``INDIEWEB_MEDIA_MAX_UPLOAD_BYTES``; body ``invalid_request``
 - ``415 Unsupported Media Type`` - Media endpoint or multipart create upload
-  content type was not listed in ``INDIEWEB_MEDIA_ALLOWED_TYPES``; body
-  ``invalid_request``
+  content type was not listed in ``INDIEWEB_MEDIA_ALLOWED_TYPES``, or
+  ``INDIEWEB_MEDIA_SANITIZER`` refused the file; body ``invalid_request``
 - ``403 Forbidden`` - body ``authorization error`` when the token lacks the
   scope required for the requested operation; body ``invalid_client`` when
   the token's ``client_id`` is rejected by ``INDIEWEB_ALLOWED_CLIENT_IDS`` or

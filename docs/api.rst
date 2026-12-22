@@ -1454,7 +1454,8 @@ returns ``501 not_implemented``. django-indieweb never deletes
 - ``413 Payload Too Large`` body ``invalid_request`` when the uploaded file
   exceeds ``INDIEWEB_MEDIA_MAX_UPLOAD_BYTES``
 - ``415 Unsupported Media Type`` body ``invalid_request`` when the uploaded
-  file's content type is not in ``INDIEWEB_MEDIA_ALLOWED_TYPES``
+  file's content type is not in ``INDIEWEB_MEDIA_ALLOWED_TYPES`` or
+  ``INDIEWEB_MEDIA_SANITIZER`` refused the file
 - ``403 Forbidden`` body ``authorization error`` when the token lacks the
   ``media`` scope
 - ``403 Forbidden`` body ``invalid_client`` when the stored token's
@@ -1654,6 +1655,7 @@ All endpoints may return these error responses:
   ``INDIEWEB_MEDIA_ALLOWED_TYPES``.
 - Micropub multipart create upload whose ``photo`` content type is not listed
   in ``INDIEWEB_MEDIA_ALLOWED_TYPES``.
+- Either upload when ``INDIEWEB_MEDIA_SANITIZER`` refuses the file.
 
 **401 Unauthorized**
 

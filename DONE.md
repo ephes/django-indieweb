@@ -4,6 +4,18 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-22
 
+### Let sites clean Micropub media uploads before storage
+
+- `INDIEWEB_MEDIA_SANITIZER` names an optional callable that returns the file
+  to store or refuses it with `ValueError` (HTTP 415). It covers the media
+  endpoint and `photo` files of multipart creates. Any other failure is HTTP
+  500 and stores nothing. The default stays unset, so nothing changes without
+  the setting.
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W` and the
+  media test files passed.
+- Documentation: updated `docs/configuration.rst`, `docs/micropub.rst` and
+  `docs/api.rst`. Changelog: added an Unreleased entry.
+
 ### Fix Micropub uploads, Webmention display, delivery and long IndieAuth states
 
 - Micropub: `photo[]` file parts are stored, files in other fields are refused

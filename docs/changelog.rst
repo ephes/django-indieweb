@@ -6,6 +6,10 @@ Changelog
 Unreleased
 ----------
 
+* Add ``INDIEWEB_MEDIA_SANITIZER``, an optional callable that cleans or refuses
+  Micropub media uploads before they are stored, for example to remove the GPS
+  position of a photo. Without it, uploads are stored unchanged as before.
+
 * Micropub multipart creates now store files sent as ``photo[]``. A file in any
   other field, such as ``audio`` or ``video``, is refused with ``400``; it used
   to be dropped while the request still succeeded.
