@@ -1,7 +1,6 @@
 """Webmention sender implementation."""
 
 import logging
-import math
 import re
 import time
 from collections.abc import Sequence
@@ -35,7 +34,7 @@ from .http_client import (
 )
 from .log_redaction import redact_url
 from .models import WebmentionOutboundTarget
-from .number_settings import optional_positive_int_setting, positive_int_setting
+from .number_settings import optional_positive_int_setting, positive_int_setting, positive_seconds_setting
 
 logger = logging.getLogger(__name__)
 
@@ -64,22 +63,9 @@ WEBMENTION_DELIVERY_TIMEOUT = httpx.Timeout(connect=3.0, read=15.0, write=5.0, p
 
 def _webmention_send_total_timeout() -> float:
     """Return the time budget in seconds for one outbound discovery, delivery or source fetch."""
-    configured = getattr(
-        settings, "INDIEWEB_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS", DEFAULT_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS
+    return positive_seconds_setting(
+        logger, "INDIEWEB_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS", DEFAULT_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS
     )
-    if isinstance(configured, (int, float)) and not isinstance(configured, bool):
-        try:
-            budget = float(configured)
-        except OverflowError:
-            pass
-        else:
-            if math.isfinite(budget) and budget > 0:
-                return budget
-    logger.warning(
-        "Invalid INDIEWEB_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS; using "
-        f"{DEFAULT_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS} seconds"
-    )
-    return DEFAULT_WEBMENTION_SEND_TOTAL_TIMEOUT_SECONDS
 
 
 def _close_sender_client(client: httpx.Client, operation: str) -> None:

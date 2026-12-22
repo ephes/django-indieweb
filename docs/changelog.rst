@@ -41,6 +41,10 @@ Unreleased
 * Accept media uploads declared as ``audio/mp3`` or ``audio/x-m4a``, and make
   the allowed types ``audio/webm`` and ``video/ogg`` work.
 
+* Fall back to the default time budget when
+  ``INDIEWEB_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS`` is too large for a float.
+  Every received Webmention used to fail with such a value.
+
 * Show and count verified Webmentions whose target was sent in another spelling
   of the page address: percent-escape case, literal non-ASCII characters, a
   fragment, a trailing slash, ``www.`` or ``http`` instead of ``https``.

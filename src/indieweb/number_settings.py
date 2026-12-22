@@ -1,8 +1,9 @@
-"""Read positive integers such as size limits and cooldowns from the Django settings."""
+"""Read positive numbers such as size limits, cooldowns and time budgets from the Django settings."""
 
 from __future__ import annotations
 
 import logging
+import math
 
 from django.conf import settings
 
@@ -27,3 +28,18 @@ def optional_positive_int_setting(logger: logging.Logger, name: str, default: in
     if getattr(settings, name, default) is None:
         return None
     return positive_int_setting(logger, name, default)
+
+
+def positive_seconds_setting(logger: logging.Logger, name: str, default: float) -> float:
+    """Return a time budget, or ``default`` with a warning when it is not a positive finite number."""
+    configured = getattr(settings, name, default)
+    if isinstance(configured, (int, float)) and not isinstance(configured, bool):
+        try:
+            seconds = float(configured)
+        except OverflowError:
+            pass
+        else:
+            if math.isfinite(seconds) and seconds > 0:
+                return seconds
+    logger.warning(f"Invalid {name}; using {default} seconds")
+    return default

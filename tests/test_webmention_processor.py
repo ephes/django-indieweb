@@ -1164,7 +1164,7 @@ class TestWebmentionProcessor:
                 assert webmention.status == "failed"
         assert chunks_read == [1.0, 2.0, 3.0, 4.0]
 
-    @pytest.mark.parametrize("value", [0, -1, True, "5", float("inf"), float("nan"), None])
+    @pytest.mark.parametrize("value", [0, -1, True, "5", float("inf"), float("nan"), None, 10**400])
     def test_invalid_fetch_total_timeout_setting_falls_back_to_the_default(self, settings, caplog, value):
         from indieweb.processors import _webmention_fetch_total_timeout
 

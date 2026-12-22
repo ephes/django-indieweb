@@ -40,7 +40,7 @@ from .http_client import (
 )
 from .log_redaction import exc_info_without_messages, redact_state, redact_url
 from .models import Profile, Webmention, WebmentionNestedResponse, WebmentionSourceSnapshot
-from .number_settings import optional_positive_int_setting, positive_int_setting
+from .number_settings import optional_positive_int_setting, positive_int_setting, positive_seconds_setting
 from .parse_isolation import (
     SourceAnalysis,
     WebmentionParseCapacityError,
@@ -146,17 +146,9 @@ def _webmention_fetch_max_bytes() -> int | None:
 
 def _webmention_fetch_total_timeout() -> float:
     """Return the time budget in seconds for one source or Vouch fetch."""
-    configured = getattr(
-        settings, "INDIEWEB_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS", DEFAULT_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS
+    return positive_seconds_setting(
+        logger, "INDIEWEB_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS", DEFAULT_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS
     )
-    if isinstance(configured, (int, float)) and not isinstance(configured, bool):
-        if math.isfinite(configured) and configured > 0:
-            return float(configured)
-    logger.warning(
-        "Invalid INDIEWEB_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS; using "
-        f"{DEFAULT_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS} seconds"
-    )
-    return DEFAULT_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS
 
 
 def _webmention_max_stored_bytes() -> int:
