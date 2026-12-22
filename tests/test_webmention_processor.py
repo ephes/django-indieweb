@@ -13,6 +13,7 @@ from django.db.models import QuerySet
 from django.test import RequestFactory, override_settings
 from django.utils import timezone as django_timezone
 
+from indieweb import webmention_microformats
 from indieweb.models import Profile, Webmention, WebmentionNestedResponse, WebmentionSourceSnapshot
 from indieweb.processors import WebmentionProcessor, process_queued_webmention
 from indieweb.sanitizers import sanitize_remote_webmention_url, sanitize_webmention_html
@@ -373,7 +374,7 @@ class TestWebmentionProcessor:
             ]
         }
 
-        nested = processor._nested_h_entries(item)
+        nested = webmention_microformats.nested_h_entries(item)
 
         assert [entry["properties"]["uid"][0] for entry in nested] == [
             "https://example.com/one",
@@ -389,7 +390,7 @@ class TestWebmentionProcessor:
             ]
         }
 
-        assert len(processor._nested_h_entries(item)) == 2
+        assert len(webmention_microformats.nested_h_entries(item)) == 2
 
     def test_search_for_any_h_entry_handles_deeply_nested_children(self, processor):
         """Deep ``children`` chains do not crash the fallback h-entry walk.
@@ -405,7 +406,7 @@ class TestWebmentionProcessor:
         previous_limit = sys.getrecursionlimit()
         sys.setrecursionlimit(100)
         try:
-            result = processor._search_for_any_h_entry([node])
+            result = webmention_microformats.find_mentioning_entry({"items": [node]}, "https://mysite.com/")
         finally:
             sys.setrecursionlimit(previous_limit)
         # Fallback returns None when the leaf is past the depth cap; the key contract is
@@ -416,7 +417,7 @@ class TestWebmentionProcessor:
         """A wide tree of non-matching items terminates within the configured item budget."""
         siblings = [{"type": ["h-something"], "properties": {"name": [f"item-{index}"]}} for index in range(5000)]
         # No h-entry exists; the fallback must terminate (does not loop or crash).
-        assert processor._search_for_any_h_entry(siblings) is None
+        assert webmention_microformats.find_mentioning_entry({"items": siblings}, "https://mysite.com/") is None
 
     def test_collect_page_level_h_cards_handles_deeply_nested_children(self, processor):
         """Deeply nested non-h-entry children do not blow the recursion limit."""
@@ -428,10 +429,10 @@ class TestWebmentionProcessor:
         previous_limit = sys.getrecursionlimit()
         sys.setrecursionlimit(100)
         try:
-            cards = processor._collect_page_level_h_cards([node])
+            author = webmention_microformats.extract_author({}, {"items": [node]}, "https://example.com/")
         finally:
             sys.setrecursionlimit(previous_limit)
-        assert isinstance(cards, list)
+        assert author == {}
 
     def test_search_items_for_h_card_id_handles_deeply_nested_children(self, processor):
         """Deeply nested h-card-by-id lookups do not blow the recursion limit."""
@@ -443,7 +444,7 @@ class TestWebmentionProcessor:
         previous_limit = sys.getrecursionlimit()
         sys.setrecursionlimit(100)
         try:
-            result = processor._search_items_for_h_card_id([node], "leaf")
+            result = webmention_microformats._find_h_card_by_id({"items": [node]}, "leaf")
         finally:
             sys.setrecursionlimit(previous_limit)
         assert result is None or result is leaf
@@ -471,7 +472,7 @@ class TestWebmentionProcessor:
                 },
             ]
         }
-        author = processor._find_page_h_card_author(parsed, "https://example.com/")
+        author = webmention_microformats.extract_author({}, parsed, "https://example.com/")
 
         assert author == {
             "name": "Alice",
@@ -1157,7 +1158,7 @@ class TestWebmentionProcessor:
         with _processor_client(processor, return_value=response):
             if vouch:
                 with pytest.raises(http_client.HTTPTotalTimeoutExceeded):
-                    processor._fetch_vouch("https://vouch.example/page")
+                    processor._fetch("https://vouch.example/page")
             else:
                 webmention = processor.process_webmention("https://example.com/post", target_url)
                 assert webmention.status == "failed"
@@ -1257,9 +1258,11 @@ class TestWebmentionProcessor:
             assert "Great article!" in webmention.content
             assert webmention.published is not None
 
-    def test_extract_published_parses_compact_timezone_offset(self, processor):
+    def test_extract_published_parses_compact_timezone_offset(self):
         """Python 3.10 requires ISO offsets to include a colon."""
-        published = processor._extract_published({"properties": {"published": ["2026-05-01T10:00:00+0000"]}})
+        published = webmention_microformats.extract_published(
+            {"properties": {"published": ["2026-05-01T10:00:00+0000"]}}
+        )
 
         assert published is not None
         assert published.isoformat() == "2026-05-01T10:00:00+00:00"
@@ -1849,7 +1852,7 @@ class TestWebmentionProcessor:
         """An older receive that times out must not overwrite a newer success.
 
         Captures the reviewer's timeout race: the older receive started before
-        a newer receive arrived, but its ``_fetch_source`` call took longer
+        a newer receive arrived, but its ``_fetch`` call took longer
         than the newer receive's whole pipeline. If we stamped
         ``received_at`` when the exception is *caught*, the older outcome
         would have a *later* timestamp than the newer success and pass the
@@ -1893,7 +1896,7 @@ class TestWebmentionProcessor:
 
         with (
             patch("indieweb.processors.timezone.now", side_effect=fake_now),
-            patch.object(processor, "_fetch_source", side_effect=slow_fetch_then_raise),
+            patch.object(processor, "_fetch", side_effect=slow_fetch_then_raise),
             django_capture_on_commit_callbacks(execute=True),
         ):
             processor.process_webmention(source_url, target_url)
@@ -2194,7 +2197,7 @@ class TestWebmentionProcessor:
             assert webmention.status == "verified"
             assert webmention.mention_type == "reply"
 
-    def test_search_for_mentioning_entry_matches_dict_property_value(self, processor):
+    def test_entry_mentions_target_matches_dict_property_value(self, processor):
         """Test microformats URL properties can match dict-shaped values."""
         target_url = "https://mysite.com/article"
         items = [
@@ -2206,9 +2209,9 @@ class TestWebmentionProcessor:
             }
         ]
 
-        assert processor._search_for_mentioning_entry(items, target_url) == items[0]
+        assert webmention_microformats._entry_mentions_target(items[0], target_url, None)
 
-    def test_search_for_mentioning_entry_rejects_plain_text_url_token(self, processor):
+    def test_entry_mentions_target_rejects_plain_text_url_token(self, processor):
         """Plain text URL tokens no longer identify the mentioning entry."""
         target_url = "https://en.wikipedia.org/wiki/Foo_(bar)"
         items = [
@@ -2226,9 +2229,9 @@ class TestWebmentionProcessor:
             }
         ]
 
-        assert processor._search_for_mentioning_entry(items, target_url) is None
+        assert not webmention_microformats._entry_mentions_target(items[0], target_url, None)
 
-    def test_search_for_mentioning_entry_rejects_angle_bracketed_plain_text_url_token(self, processor):
+    def test_entry_mentions_target_rejects_angle_bracketed_plain_text_url_token(self, processor):
         """Angle-bracketed plain text URL tokens are not standalone source links."""
         target_url = "https://mysite.com/article"
         items = [
@@ -2244,7 +2247,7 @@ class TestWebmentionProcessor:
             }
         ]
 
-        assert processor._search_for_mentioning_entry(items, target_url) is None
+        assert not webmention_microformats._entry_mentions_target(items[0], target_url, None)
 
     def test_processor_handles_no_microformats(self, processor):
         """Test that processor handles pages without microformats."""
@@ -2785,7 +2788,7 @@ class TestWebmentionProcessor:
             },
         ]
 
-        h_card = processor._search_items_for_h_card(items, "https://example.com/author/")
+        h_card = webmention_microformats._find_h_card_by_url({"items": items}, "https://example.com/author/")
 
         assert h_card == items[1]
 
@@ -3413,10 +3416,8 @@ def test_processor_drops_published_instants_outside_the_utc_calendar(published):
 
 def test_extract_published_keeps_representable_year_boundary_instants():
     """Year-boundary instants more than a day inside the UTC calendar are still parsed."""
-    processor = WebmentionProcessor()
-
-    early = processor._extract_published({"properties": {"published": ["0001-01-02T23:30:00-01:00"]}})
-    late = processor._extract_published({"properties": {"published": ["9999-12-30T00:30:00+01:00"]}})
+    early = webmention_microformats.extract_published({"properties": {"published": ["0001-01-02T23:30:00-01:00"]}})
+    late = webmention_microformats.extract_published({"properties": {"published": ["9999-12-30T00:30:00+01:00"]}})
 
     assert early is not None and early.isoformat() == "0001-01-02T23:30:00-01:00"
     assert late is not None and late.isoformat() == "9999-12-30T00:30:00+01:00"
@@ -3492,10 +3493,8 @@ def test_processor_resolves_same_document_author_fragment_to_local_card(head, au
 @override_settings(TIME_ZONE="Europe/Berlin")
 def test_extract_published_drops_naive_instant_unrepresentable_in_default_zone():
     """Naive dates keep their default-zone interpretation, and are dropped when that leaves the calendar."""
-    processor = WebmentionProcessor()
-
-    dropped = processor._extract_published({"properties": {"published": ["0001-01-01T00:30:00"]}})
-    kept = processor._extract_published({"properties": {"published": ["2026-05-01T10:00:00"]}})
+    dropped = webmention_microformats.extract_published({"properties": {"published": ["0001-01-01T00:30:00"]}})
+    kept = webmention_microformats.extract_published({"properties": {"published": ["2026-05-01T10:00:00"]}})
 
     assert dropped is None
     assert kept is not None and kept.tzinfo is None and kept.isoformat() == "2026-05-01T10:00:00"

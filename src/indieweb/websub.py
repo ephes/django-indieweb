@@ -31,13 +31,11 @@ from django.utils import timezone
 from django.utils.module_loading import import_string
 
 from .http_client import (
-    SAFE_HTTP_DEFAULT_LIMITS,
     HTTPResponseTooLarge,
     UnsafeHTTPUrlError,
     WebmentionRedirectError,
     default_address_resolver,
-    disable_client_cookies,
-    outbound_user_agent,
+    new_outbound_client,
     request_with_safe_redirects,
     validate_safe_http_url,
 )
@@ -816,16 +814,7 @@ def _post_subscription_request(
 
     request_timeout = _websub_timeout(timeout)
     close_client = client is None
-    http_client = client or disable_client_cookies(
-        httpx.Client(
-            timeout=request_timeout,
-            follow_redirects=False,
-            verify=True,
-            trust_env=False,
-            limits=SAFE_HTTP_DEFAULT_LIMITS,
-            headers={"User-Agent": outbound_user_agent()},
-        )
-    )
+    http_client = client or new_outbound_client(timeout=request_timeout)
     if use_resolver is None:
         use_resolver = close_client
     resolver = default_address_resolver if use_resolver else None
@@ -897,16 +886,7 @@ def request_websub_subscription(
         _warn_unsigned_subscription(subscription)
 
     close_client = client is None
-    http_client = client or disable_client_cookies(
-        httpx.Client(
-            timeout=request_timeout,
-            follow_redirects=False,
-            verify=True,
-            trust_env=False,
-            limits=SAFE_HTTP_DEFAULT_LIMITS,
-            headers={"User-Agent": outbound_user_agent()},
-        )
-    )
+    http_client = client or new_outbound_client(timeout=request_timeout)
     try:
         status_code: int | None
         try:
@@ -1990,18 +1970,7 @@ def notify_hubs(
     data = {"hub.mode": "publish", "hub.url": validated_topic_url}
 
     close_client = client is None
-    http_client = client
-    if http_client is None:
-        http_client = disable_client_cookies(
-            httpx.Client(
-                timeout=request_timeout,
-                follow_redirects=False,
-                verify=True,
-                trust_env=False,
-                limits=SAFE_HTTP_DEFAULT_LIMITS,
-                headers={"User-Agent": outbound_user_agent()},
-            )
-        )
+    http_client = client if client is not None else new_outbound_client(timeout=request_timeout)
     resolver = default_address_resolver if close_client else None
     results: list[WebSubNotificationResult] = []
     try:

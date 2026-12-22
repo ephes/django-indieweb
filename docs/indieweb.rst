@@ -46,6 +46,22 @@ indieweb.micropub\_requests module
    :show-inheritance:
    :undoc-members:
 
+indieweb.webmention\_microformats module
+----------------------------------------
+
+.. automodule:: indieweb.webmention_microformats
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+indieweb.webmention\_urls module
+--------------------------------
+
+.. automodule:: indieweb.webmention_urls
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 indieweb.models module
 ----------------------
 

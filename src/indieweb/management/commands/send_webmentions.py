@@ -14,12 +14,13 @@ from django.core.validators import URLValidator
 
 from indieweb.http_client import is_safe_http_url
 from indieweb.log_redaction import redact_url, text_fingerprint
+from indieweb.number_settings import positive_int_setting
 from indieweb.senders import (
     DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES,
     WebmentionSender,
-    _positive_int_setting,
     _source_deadline,
 )
+from indieweb.senders import logger as sender_logger
 
 CONTENT_CHUNK_SIZE = 16 * 1024
 STDIN_READY_WAIT_SECONDS = 1.0
@@ -151,7 +152,9 @@ class Command(BaseCommand):
         self, sender: WebmentionSender, source_url: str, html_content: str | None, deadline: float
     ) -> str:
         """Resolve HTML content from argument, stdin, or by fetching the source URL."""
-        limit = _positive_int_setting("INDIEWEB_WEBMENTION_FETCH_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES)
+        limit = positive_int_setting(
+            sender_logger, "INDIEWEB_WEBMENTION_FETCH_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES
+        )
         if html_content == "-":
             return self._read_stdin(limit, deadline)
         if html_content is not None:

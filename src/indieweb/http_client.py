@@ -117,6 +117,26 @@ def disable_client_cookies(client: httpx.Client) -> httpx.Client:
 AddressResolver = Callable[[str, int], Iterable[str]]
 
 
+def new_outbound_client(*, timeout: httpx.Timeout | float = 5.0) -> httpx.Client:
+    """Return the client for one outbound operation; the caller closes it.
+
+    It verifies TLS, ignores proxy settings of the environment, keeps no
+    cookies and follows no redirects by itself. ``timeout`` is only the
+    fallback for requests that do not name their own; 5 seconds is the default
+    of httpx.
+    """
+    return disable_client_cookies(
+        httpx.Client(
+            timeout=timeout,
+            follow_redirects=False,
+            verify=True,
+            trust_env=False,
+            limits=SAFE_HTTP_DEFAULT_LIMITS,
+            headers={"User-Agent": outbound_user_agent()},
+        )
+    )
+
+
 class WebmentionRedirectError(Exception):
     """Raised when a Webmention HTTP redirect cannot be followed safely."""
 

@@ -13,8 +13,8 @@ from django.utils.html import format_html
 from django.utils.safestring import SafeString
 
 from indieweb.models import Webmention, WebmentionNestedResponse
-from indieweb.processors import webmention_target_spellings
 from indieweb.sanitizers import sanitize_remote_webmention_url, sanitize_webmention_html
+from indieweb.webmention_urls import webmention_target_spellings
 
 register = template.Library()
 

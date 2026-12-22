@@ -12,6 +12,13 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
   property validation to `micropub_requests.py`. `action` and `url` are read in
   one place for both Micropub views, and update, delete and undelete share one
   path through URL check, policy, authority and handler errors.
+- `processors.py` keeps fetching, verdicts and storage. URL spellings moved to
+  `webmention_urls.py`, and reading an entry, its author, date and replies to
+  `webmention_microformats.py`, with one tree walk instead of four. The unused
+  plain-text link check is gone.
+- All package-managed HTTP clients come from `http_client.new_outbound_client`,
+  and `number_settings.py` reads positive integer settings for receiving and
+  sending.
 - Order, rules and what stays as it is: `specs/2026-12-22_module_boundaries.md`.
 - Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W`, the
   affected test files, and a comparison of old and new code on generated input.

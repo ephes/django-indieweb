@@ -1,11 +1,12 @@
 import gzip
-import re
 from pathlib import Path
+from unittest.mock import patch
 
 import httpx
 import pytest
 
 from indieweb.http_client import (
+    SAFE_HTTP_DEFAULT_LIMITS,
     HTTPResponseTooLarge,
     HTTPTotalTimeoutExceeded,
     UnsafeHTTPUrlError,
@@ -13,6 +14,7 @@ from indieweb.http_client import (
     _blocked_ip_address,
     default_address_resolver,
     disable_client_cookies,
+    new_outbound_client,
     request_with_safe_redirects,
     request_with_webmention_redirects,
     resolve_safe_http_url,
@@ -582,21 +584,37 @@ def test_blocked_ip_allows_public(address):
     assert _blocked_ip_address(address) is False, address
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "src/indieweb/processors.py",
-        "src/indieweb/senders.py",
-        "src/indieweb/websub.py",
-    ],
-)
-def test_default_clients_disable_trust_env(path):
-    text = Path(path).read_text()
-    matches = list(re.finditer(r"httpx\.Client\([^)]*\)", text))
-    assert matches, f"{path}: expected at least one httpx.Client(...) construction"
-    for match in matches:
-        snippet = match.group(0)
-        assert "trust_env=False" in snippet, f"{path}: {snippet} missing trust_env=False"
+def test_outbound_client_ignores_environment_redirects_and_cookies(settings):
+    settings.INDIEWEB_USER_AGENT = "example-agent/1"
+
+    with patch("indieweb.http_client.httpx.Client", wraps=httpx.Client) as constructor:
+        client = new_outbound_client(timeout=7)
+
+    with client:
+        options = constructor.call_args.kwargs
+        assert options["verify"] is True
+        assert options["trust_env"] is False
+        assert options["limits"] is SAFE_HTTP_DEFAULT_LIMITS
+        assert client.trust_env is False
+        assert client.follow_redirects is False
+        assert client.timeout == httpx.Timeout(7)
+        assert client.headers["User-Agent"] == "example-agent/1"
+        response = httpx.Response(
+            200, headers={"set-cookie": "a=b"}, request=httpx.Request("GET", "https://a.example/")
+        )
+        client.cookies.extract_cookies(response)
+        assert not list(client.cookies.jar)
+
+
+def test_outbound_client_keeps_the_httpx_default_timeout():
+    with new_outbound_client() as client, httpx.Client(trust_env=False) as default:
+        assert client.timeout == default.timeout
+
+
+@pytest.mark.parametrize("module", ["processors", "senders", "websub"])
+def test_outbound_modules_build_no_client_of_their_own(module):
+    """The safety options of ``new_outbound_client`` must not be bypassed."""
+    assert "httpx.Client(" not in Path(f"src/indieweb/{module}.py").read_text()
 
 
 @pytest.mark.parametrize("max_bytes", [None, 100])

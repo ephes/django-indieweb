@@ -225,11 +225,11 @@ def test_rejected_action_url_with_lone_surrogate_still_returns_400(client, caplo
 
 
 def test_unparseable_published_date_is_logged_as_a_fingerprint(caplog):
-    from indieweb.processors import WebmentionProcessor
+    from indieweb.webmention_microformats import extract_published
 
     published = f"not a date {LEAKY_URL}"
     with caplog.at_level(logging.WARNING, logger="indieweb.processors"):
-        result = WebmentionProcessor()._extract_published({"properties": {"published": [published]}})
+        result = extract_published({"properties": {"published": [published]}})
 
     assert result is None
     assert f"Failed to parse published date ({text_fingerprint(published)})" in caplog.text

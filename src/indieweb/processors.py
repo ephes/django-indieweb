@@ -10,15 +10,13 @@ import hashlib
 import json
 import logging
 import math
-import re
 from collections.abc import Callable, Mapping
 from contextlib import suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
-from itertools import product
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urldefrag, urljoin, urlparse, urlsplit, urlunparse, urlunsplit
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 from django.conf import settings
@@ -31,18 +29,18 @@ from django.utils import timezone
 from django.utils.module_loading import import_string
 
 from .http_client import (
-    SAFE_HTTP_DEFAULT_LIMITS,
     SAFE_HTTP_DEFAULT_TIMEOUT,
     HTTPResponseTooLarge,
     RedirectedResponse,
     default_address_resolver,
-    disable_client_cookies,
+    new_outbound_client,
     outbound_user_agent,
     response_text_with_limit,
     stream_with_safe_redirects,
 )
-from .log_redaction import exc_info_without_messages, redact_state, redact_url, text_fingerprint
+from .log_redaction import exc_info_without_messages, redact_state, redact_url
 from .models import Profile, Webmention, WebmentionNestedResponse, WebmentionSourceSnapshot
+from .number_settings import optional_positive_int_setting, positive_int_setting
 from .parse_isolation import (
     SourceAnalysis,
     WebmentionParseCapacityError,
@@ -51,15 +49,35 @@ from .parse_isolation import (
     vouch_links_to_source_domain,
 )
 from .sanitizers import sanitize_remote_webmention_url, sanitize_webmention_html
+from .webmention_microformats import (  # noqa: F401 - published names stay importable from this module
+    DEFAULT_WEBMENTION_NESTED_RESPONSE_MAX_CANDIDATES,
+    DEFAULT_WEBMENTION_NESTED_RESPONSE_MAX_DEPTH,
+    DEFAULT_WEBMENTION_SEARCH_MAX_ITEMS,
+    ISO8601_OFFSET_WITHOUT_COLON_RE,
+    MAX_NESTED_RESPONSE_IDENTITY_LENGTH,
+    PUBLISHED_INSTANT_MAX,
+    PUBLISHED_INSTANT_MIN,
+    content_links_to_target,
+    extract_author,
+    extract_nested_author,
+    extract_published,
+    find_mentioning_entry,
+    mention_type,
+    nested_h_entries,
+    nested_response_identities,
+    nested_response_identity,
+    nested_response_url,
+)
 from .webmention_parse_worker import (
     _canonical_domain_for_vouch,
     _html_links_to_source_domain,  # noqa: F401 - kept importable from this module
     _html_links_to_target,
-    _urls_match,
-    content_html_digest,
     extract_entry_content,
-    first_property_value,
-    percent_encode_non_ascii,
+)
+from .webmention_urls import (  # noqa: F401 - published names stay importable from this module
+    WebmentionCanonicalizationError,
+    canonicalize_webmention_storage_url,
+    webmention_target_spellings,
 )
 
 if TYPE_CHECKING:
@@ -103,16 +121,13 @@ def _notify_webmention_received(sender: type, webmention: Webmention, source_url
         _notification_dispatch.reset(context)
 
 
-MAX_NESTED_RESPONSE_IDENTITY_LENGTH = 500
 AUTHOR_NAME_MAX_LENGTH = cast(int, Webmention._meta.get_field("author_name").max_length)
 AUTHOR_URL_MAX_LENGTH = cast(int, Webmention._meta.get_field("author_url").max_length)
 _NESTED_RESPONSE_URL_FIELDS = ("identity", "response_url", "author_url", "author_photo")
 DEFAULT_WEBMENTION_FETCH_MAX_BYTES = 1024 * 1024
 DEFAULT_WEBMENTION_FETCH_TOTAL_TIMEOUT_SECONDS = 15.0
 DEFAULT_WEBMENTION_MAX_STORED_BYTES = 2 * 1024 * 1024
-DEFAULT_WEBMENTION_NESTED_RESPONSE_MAX_DEPTH = 8
-DEFAULT_WEBMENTION_NESTED_RESPONSE_MAX_CANDIDATES = 100
-DEFAULT_WEBMENTION_SEARCH_MAX_ITEMS = 1000
+# No longer used here, but published names stay importable.
 TRAILING_TEXT_URL_PUNCTUATION = ".,;:!?\"'"
 LEADING_TEXT_URL_PUNCTUATION = "([{<\"'"
 WRAPPING_TEXT_URL_PUNCTUATION = {
@@ -121,35 +136,12 @@ WRAPPING_TEXT_URL_PUNCTUATION = {
     "}": "{",
     ">": "<",
 }
-ISO8601_OFFSET_WITHOUT_COLON_RE = re.compile(r"([+-]\d{2})(\d{2})$")
-# Published instants (in UTC) that stay representable in every time zone.
-PUBLISHED_INSTANT_MIN = datetime.min + timedelta(days=1)
-PUBLISHED_INSTANT_MAX = datetime.max - timedelta(days=1)
-
-
-def _positive_int_setting(name: str, default: int) -> int:
-    configured = getattr(settings, name, default)
-    try:
-        if isinstance(configured, bool):
-            raise ValueError("booleans are not counts")
-        parsed = int(configured)
-        if parsed <= 0 or (not isinstance(configured, str) and configured != parsed):
-            raise ValueError("counts must be positive integers")
-    except (TypeError, ValueError, OverflowError):
-        logger.warning("Ignoring invalid %s value; using default %s", name, default)
-        return default
-    return parsed
-
-
-def _optional_positive_int_setting(name: str, default: int) -> int | None:
-    configured = getattr(settings, name, default)
-    if configured is None:
-        return None
-    return _positive_int_setting(name, default)
 
 
 def _webmention_fetch_max_bytes() -> int | None:
-    return _optional_positive_int_setting("INDIEWEB_WEBMENTION_FETCH_MAX_BYTES", DEFAULT_WEBMENTION_FETCH_MAX_BYTES)
+    return optional_positive_int_setting(
+        logger, "INDIEWEB_WEBMENTION_FETCH_MAX_BYTES", DEFAULT_WEBMENTION_FETCH_MAX_BYTES
+    )
 
 
 def _webmention_fetch_total_timeout() -> float:
@@ -168,7 +160,7 @@ def _webmention_fetch_total_timeout() -> float:
 
 
 def _webmention_max_stored_bytes() -> int:
-    return _positive_int_setting("INDIEWEB_WEBMENTION_MAX_STORED_BYTES", DEFAULT_WEBMENTION_MAX_STORED_BYTES)
+    return positive_int_setting(logger, "INDIEWEB_WEBMENTION_MAX_STORED_BYTES", DEFAULT_WEBMENTION_MAX_STORED_BYTES)
 
 
 def _stored_value_bytes(value: Any) -> int:
@@ -180,31 +172,9 @@ def _stored_value_bytes(value: Any) -> int:
     return 0
 
 
-def _webmention_nested_max_depth() -> int:
-    return _positive_int_setting(
-        "INDIEWEB_WEBMENTION_NESTED_RESPONSE_MAX_DEPTH",
-        DEFAULT_WEBMENTION_NESTED_RESPONSE_MAX_DEPTH,
-    )
-
-
-def _webmention_nested_max_candidates() -> int:
-    return _positive_int_setting(
-        "INDIEWEB_WEBMENTION_NESTED_RESPONSE_MAX_CANDIDATES",
-        DEFAULT_WEBMENTION_NESTED_RESPONSE_MAX_CANDIDATES,
-    )
-
-
-def _webmention_search_max_items() -> int:
-    return _positive_int_setting("INDIEWEB_WEBMENTION_SEARCH_MAX_ITEMS", DEFAULT_WEBMENTION_SEARCH_MAX_ITEMS)
-
-
 def _reject_vouch_policy(**kwargs: Any) -> bool:
     """Reject all vouchers when a configured trust policy cannot be used."""
     return False
-
-
-class WebmentionCanonicalizationError(ValueError):
-    """Raised when a Webmention URL cannot safely be canonicalized for storage."""
 
 
 class _SpamScreeningError(ValueError):
@@ -262,107 +232,6 @@ def _contains_unstorable_text(metadata: object) -> bool:
     return False
 
 
-def canonicalize_webmention_storage_url(value: str) -> str:
-    """Return a canonical form of ``value`` for Webmention ``(source, target)`` storage keys.
-
-    Lowercases scheme and host, IDNA-encodes the host, drops default HTTP(S)
-    ports, treats an empty root path as ``/``, and lowercases percent-encoded
-    triplets. Query strings, params, and fragments are preserved as submitted.
-    A canonical-form deviation must not silently re-introduce row sprawl, so
-    malformed inputs fall back to the original string.
-
-    Raises :class:`WebmentionCanonicalizationError` when ``value`` carries
-    userinfo. Two URLs differing only in userinfo would otherwise collapse
-    to a single canonical row that drops the credentials, conflating two
-    logically distinct submissions; callers must reject userinfo at the
-    submission boundary instead.
-    """
-    try:
-        parsed = urlparse(value)
-    except ValueError:
-        return value
-
-    if parsed.username is not None or parsed.password is not None:
-        raise WebmentionCanonicalizationError("Webmention URL must not carry userinfo")
-
-    if not parsed.scheme or not parsed.hostname:
-        return value
-
-    scheme = parsed.scheme.lower()
-
-    def lower_percent(component: str) -> str:
-        return re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).lower(), component)
-
-    host_raw = parsed.hostname
-    try:
-        host = host_raw.encode("idna").decode("ascii").lower()
-    except (UnicodeError, UnicodeDecodeError):
-        host = host_raw.lower()
-
-    try:
-        port = parsed.port
-    except ValueError:
-        return value
-    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
-    netloc_host = f"[{host}]" if (":" in host and not host.startswith("[")) else host
-    if port is not None and port != default_port:
-        netloc = f"{netloc_host}:{port}"
-    else:
-        netloc = netloc_host
-
-    path = lower_percent(parsed.path) or "/"
-    query = lower_percent(parsed.query)
-    params = lower_percent(parsed.params)
-    fragment = lower_percent(parsed.fragment)
-    return urlunparse((scheme, netloc, path, params, query, fragment))
-
-
-def webmention_target_spellings(page_url: str) -> set[str]:
-    """Return the fragment-free target URLs under which mentions of ``page_url`` may be stored.
-
-    A sender chooses how it writes the target, and storage keeps most of that
-    (see :func:`canonicalize_webmention_storage_url`). The variants cover what
-    target verification accepts for one page: ``www.``, one trailing slash and
-    the spelling of percent escapes. ``http`` and ``https`` are equivalent as
-    well, because the endpoint accepts both for the local host. Path case and
-    the query string, including the order of its keys, stay significant.
-    """
-    page = page_url.partition("#")[0]
-    spellings = {page}
-    try:
-        parts = urlsplit(canonicalize_webmention_storage_url(page))
-    except ValueError:
-        return spellings
-    if parts.scheme not in ("http", "https") or not parts.netloc:
-        return spellings
-
-    bare_netloc = parts.netloc.removeprefix("www.")
-    bare_path = parts.path.removesuffix("/")
-    variants = product(
-        ("http", "https"),
-        (bare_netloc, f"www.{bare_netloc}"),
-        (path + slash for path in _escape_spellings(bare_path) for slash in ("", "/")),
-        _escape_spellings(parts.query),
-    )
-    spellings.update(urlunsplit((*variant, "")) for variant in variants)
-    return spellings
-
-
-def _escape_spellings(component: str) -> tuple[str, str, str, str]:
-    """Return ``component`` unchanged, with lowercase and uppercase escapes, and with readable non-ASCII text."""
-
-    def readable(match: re.Match[str]) -> str:
-        try:
-            return bytes.fromhex(match.group(0).replace("%", "")).decode("utf-8")
-        except UnicodeDecodeError:
-            return match.group(0)
-
-    encoded = percent_encode_non_ascii(component)
-    lower = re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).lower(), encoded)
-    upper = re.sub(r"%[0-9A-Fa-f]{2}", lambda match: match.group(0).upper(), encoded)
-    return component, lower, upper, re.sub(r"(?:%[89a-f][0-9a-f])+", readable, lower)
-
-
 def _author_fields(author: Mapping[str, str]) -> dict[str, str]:
     """Return parsed author data as model fields that fit their columns.
 
@@ -374,18 +243,6 @@ def _author_fields(author: Mapping[str, str]) -> dict[str, str]:
         url = sanitize_remote_webmention_url(author.get(key, ""))
         fields[field_name] = url if len(url) <= AUTHOR_URL_MAX_LENGTH else ""
     return fields
-
-
-def _strip_plain_text_url_punctuation(value: str) -> str:
-    """Strip surrounding prose punctuation without removing balanced URL parentheses."""
-    candidate = value.lstrip(LEADING_TEXT_URL_PUNCTUATION).rstrip(TRAILING_TEXT_URL_PUNCTUATION)
-    while candidate:
-        closing = candidate[-1]
-        opening = WRAPPING_TEXT_URL_PUNCTUATION.get(closing)
-        if opening is None or candidate.count(opening) >= candidate.count(closing):
-            break
-        candidate = candidate[:-1]
-    return candidate
 
 
 @dataclass
@@ -589,7 +446,7 @@ class WebmentionProcessor:
         received_at = timezone.now()
 
         try:
-            fetched = self._fetch_source(source_url)
+            fetched = self._fetch(source_url)
             response = fetched.response
 
             if response.status_code == 410:
@@ -838,56 +695,23 @@ class WebmentionProcessor:
         webmention.save(using=webmention._state.db, update_fields=update_fields)
         webmention.refresh_from_db(using=webmention._state.db)
 
-    def _fetch_source(self, source_url: str) -> RedirectedResponse:
-        """Fetch the source URL with explicit bounded redirect handling."""
-        headers = {"User-Agent": outbound_user_agent()}
+    def _fetch(self, url: str) -> RedirectedResponse:
+        """Fetch a source or Vouch URL with explicit bounded redirect handling."""
         injected = self._injected_client
-        close_client = injected is None
-        client = (
-            injected
-            if injected is not None
-            else disable_client_cookies(httpx.Client(verify=True, trust_env=False, limits=SAFE_HTTP_DEFAULT_LIMITS))
-        )
-        resolver = default_address_resolver if close_client else None
+        client = injected if injected is not None else new_outbound_client()
         try:
             return stream_with_safe_redirects(
                 client,
                 "GET",
-                source_url,
-                headers=headers,
+                url,
+                headers={"User-Agent": outbound_user_agent()},
                 max_bytes=_webmention_fetch_max_bytes(),
-                resolver=resolver,
+                resolver=default_address_resolver if injected is None else None,
                 timeout=SAFE_HTTP_DEFAULT_TIMEOUT,
                 total_timeout=_webmention_fetch_total_timeout(),
             )
         finally:
-            if close_client:
-                client.close()
-
-    def _fetch_vouch(self, vouch_url: str) -> RedirectedResponse:
-        """Fetch a Vouch URL with the same bounded redirect policy as source fetches."""
-        headers = {"User-Agent": outbound_user_agent()}
-        injected = self._injected_client
-        close_client = injected is None
-        client = (
-            injected
-            if injected is not None
-            else disable_client_cookies(httpx.Client(verify=True, trust_env=False, limits=SAFE_HTTP_DEFAULT_LIMITS))
-        )
-        resolver = default_address_resolver if close_client else None
-        try:
-            return stream_with_safe_redirects(
-                client,
-                "GET",
-                vouch_url,
-                headers=headers,
-                max_bytes=_webmention_fetch_max_bytes(),
-                resolver=resolver,
-                timeout=SAFE_HTTP_DEFAULT_TIMEOUT,
-                total_timeout=_webmention_fetch_total_timeout(),
-            )
-        finally:
-            if close_client:
+            if injected is None:
                 client.close()
 
     def _verify_target_link(self, html_content: str, target_url: str) -> bool:
@@ -897,6 +721,10 @@ class WebmentionProcessor:
         the limited child process instead (``indieweb.parse_isolation``).
         """
         return _html_links_to_target(html_content, target_url)
+
+    def _content_links_to_target(self, content: dict[str, Any], target_url: str) -> bool:
+        """Verify in this process that parsed content links to the target; only for trusted HTML, as above."""
+        return content_links_to_target(content, target_url)
 
     def _verify_vouch_for_webmention(self, webmention: Webmention, source_url: str) -> tuple[bool, datetime | None]:
         """Verify optional Vouch metadata.
@@ -921,7 +749,7 @@ class WebmentionProcessor:
         if not self._vouch_url_trusted(webmention, source_url, webmention.vouch_url):
             return False, None
 
-        fetched = self._fetch_vouch(webmention.vouch_url)
+        fetched = self._fetch(webmention.vouch_url)
         response = fetched.response
         if not self._vouch_url_trusted(webmention, source_url, webmention.vouch_url, fetched.final_url):
             return False, None
@@ -1060,7 +888,7 @@ class WebmentionProcessor:
         fetched document. Returns the h-entry that mentions the target.
         """
         # Find h-entry that mentions the target
-        h_entry = self._find_mentioning_entry(
+        h_entry = find_mentioning_entry(
             parsed, target_url, linking_content=None if analysis is None else analysis.linking_content
         )
         if not h_entry:
@@ -1068,7 +896,7 @@ class WebmentionProcessor:
             return None
 
         # Extract author information
-        author = self._extract_author(h_entry, parsed, base_url)
+        author = extract_author(h_entry, parsed, base_url)
 
         # Check if this is a local author
         author_url = author.get("url", "")
@@ -1085,17 +913,17 @@ class WebmentionProcessor:
                 setattr(webmention, field_name, value)
 
         # Extract content
-        content_data = self._extract_content(h_entry)
+        content_data = extract_entry_content(h_entry)
         webmention.content = content_data.get("text", "")
         webmention.content_html = self._sanitized_content_html(content_data.get("html", ""), analysis)
 
         # Extract published date
-        published = self._extract_published(h_entry)
+        published = extract_published(h_entry)
         if published:
             webmention.published = published
 
         # Determine mention type
-        webmention.mention_type = self._determine_mention_type(h_entry, target_url)
+        webmention.mention_type = mention_type(h_entry, target_url)
         return h_entry
 
     def _sanitized_content_html(self, html: str, analysis: SourceAnalysis | None) -> str:
@@ -1138,7 +966,6 @@ class WebmentionProcessor:
     ) -> None:
         """Persist the latest verified source snapshot for future Salmention comparison."""
         normalized_h_entry = self._normalize_snapshot_json(h_entry or {})
-        nested_response_identities = self._nested_response_identities(h_entry or {}, final_source_url)
         WebmentionSourceSnapshot.objects.using(webmention._state.db).update_or_create(
             webmention=webmention,
             defaults={
@@ -1147,7 +974,7 @@ class WebmentionProcessor:
                 "content_digest": hashlib.sha256(raw_source_html.encode("utf-8")).hexdigest(),
                 "fetched_at": fetched_at,
                 "parsed_h_entry": normalized_h_entry,
-                "nested_response_identities": nested_response_identities,
+                "nested_response_identities": nested_response_identities(h_entry or {}, final_source_url),
             },
         )
 
@@ -1222,15 +1049,15 @@ class WebmentionProcessor:
         """Extract stable nested response rows from a parsed parent h-entry."""
         candidates: list[dict[str, Any]] = []
         seen_identities: set[str] = set()
-        for nested_entry in self._nested_h_entries(h_entry):
-            identity = self._nested_response_identity(nested_entry, base_url)
+        for nested_entry in nested_h_entries(h_entry):
+            identity = nested_response_identity(nested_entry, base_url)
             if not identity or identity in seen_identities:
                 continue
             seen_identities.add(identity)
             normalized_entry = self._normalize_snapshot_json(nested_entry)
-            author = self._extract_nested_response_author(nested_entry, base_url)
-            content = self._extract_content(nested_entry)
-            response_url = self._nested_response_url(nested_entry, base_url)
+            author = extract_nested_author(nested_entry, base_url)
+            content = extract_entry_content(nested_entry)
+            response_url = nested_response_url(nested_entry, base_url)
             candidates.append(
                 {
                     "identity": identity,
@@ -1238,54 +1065,13 @@ class WebmentionProcessor:
                     **_author_fields(author),
                     "content": content.get("text", ""),
                     "content_html": self._sanitized_content_html(content.get("html", ""), analysis),
-                    "published": self._extract_published(nested_entry),
-                    "mention_type": self._determine_mention_type(nested_entry, base_url),
+                    "published": extract_published(nested_entry),
+                    "mention_type": mention_type(nested_entry, base_url),
                     "parsed_h_entry": normalized_entry,
                     "content_digest": self._nested_response_digest(normalized_entry),
                 }
             )
         return candidates
-
-    def _extract_nested_response_author(self, h_entry: dict[str, Any], base_url: str) -> dict[str, str]:
-        """Extract explicit child author data without falling back to the parent page author."""
-        properties = h_entry.get("properties", {})
-        if not isinstance(properties, dict):
-            return {}
-        author_data = properties.get("author", [])
-        if not author_data:
-            return {}
-        author = author_data[0] if isinstance(author_data, list) else author_data
-        return self._extract_nested_explicit_author(author, base_url)
-
-    def _extract_nested_explicit_author(self, author: str | dict[str, Any], base_url: str) -> dict[str, str]:
-        """Extract explicit child author data without document-level h-card fallbacks."""
-        if isinstance(author, str):
-            if self._is_author_url_reference(author):
-                resolved_author_url = _resolve_author_url(base_url, author)
-                if not resolved_author_url:
-                    return {}
-                return {"url": resolved_author_url, "name": resolved_author_url, "photo": ""}
-            return {"name": author}
-
-        if isinstance(author, dict):
-            author_props = author.get("properties", {}) if "properties" in author else author
-            if isinstance(author_props, dict):
-                return self._extract_author_properties(author_props, base_url)
-
-        return {}
-
-    def _nested_response_url(self, h_entry: dict[str, Any], base_url: str) -> str:
-        """Return the best URL for a nested response when one is available."""
-        properties = h_entry.get("properties", {})
-        if not isinstance(properties, dict):
-            return ""
-        # The display URL prefers u-url even when the stable identity prefers uid.
-        response_url = (
-            self._first_url_identity(properties.get("url"), base_url)
-            or self._first_url_identity(properties.get("uid"), base_url)
-            or ""
-        )
-        return response_url if len(response_url) <= MAX_NESTED_RESPONSE_IDENTITY_LENGTH else ""
 
     def _nested_response_digest(self, normalized_entry: dict[str, Any]) -> str:
         """Return a digest for change detection on a normalized nested h-entry."""
@@ -1420,471 +1206,6 @@ class WebmentionProcessor:
             return {**candidate, **dict.fromkeys(invalid_fields, "")}
         return candidate
 
-    def _nested_response_identities(self, h_entry: dict[str, Any], base_url: str) -> list[str]:
-        """Collect stable identities for nested h-entry items inside the parent h-entry."""
-        identities: set[str] = set()
-        for nested_entry in self._nested_h_entries(h_entry):
-            identity = self._nested_response_identity(nested_entry, base_url)
-            if identity:
-                identities.add(identity)
-        return sorted(identities)
-
-    def _nested_h_entries(self, item: dict[str, Any]) -> list[dict[str, Any]]:
-        """Return h-entry descendants of a parsed microformats item, excluding the item itself."""
-        nested_entries: list[dict[str, Any]] = []
-        max_depth = _webmention_nested_max_depth()
-        max_candidates = _webmention_nested_max_candidates()
-
-        def visit(candidate: dict[str, Any], depth: int) -> None:
-            if depth >= max_depth or len(nested_entries) >= max_candidates:
-                return
-            for child in candidate.get("children", []):
-                if not isinstance(child, dict):
-                    continue
-                if "h-entry" in child.get("type", []):
-                    nested_entries.append(child)
-                    if len(nested_entries) >= max_candidates:
-                        return
-                visit(child, depth + 1)
-                if len(nested_entries) >= max_candidates:
-                    return
-
-        visit(item, 0)
-        return nested_entries
-
-    def _nested_response_identity(self, h_entry: dict[str, Any], base_url: str) -> str | None:
-        """Return the preferred stable identity for a nested h-entry."""
-        properties = h_entry.get("properties", {})
-        if isinstance(properties, dict):
-            for prop in ("uid", "url"):
-                identity = self._first_url_identity(properties.get(prop), base_url)
-                if self._valid_nested_response_identity(identity):
-                    return identity
-
-        element_id = h_entry.get("id")
-        if isinstance(element_id, str) and element_id:
-            identity = urljoin(base_url, f"#{element_id}")
-            if self._valid_nested_response_identity(identity):
-                return identity
-        return None
-
-    def _valid_nested_response_identity(self, identity: str | None) -> bool:
-        """Return whether an extracted nested response identity can be stored."""
-        return bool(identity and len(identity) <= MAX_NESTED_RESPONSE_IDENTITY_LENGTH)
-
-    def _first_url_identity(self, values: Any, base_url: str) -> str | None:
-        """Return the first HTTP(S) URL identity from a microformats property value."""
-        candidates = values if isinstance(values, list) else [values]
-        for candidate in candidates:
-            if isinstance(candidate, dict):
-                candidate = candidate.get("value")
-            if not isinstance(candidate, str) or not candidate:
-                continue
-            try:
-                resolved = urljoin(base_url, candidate)
-                parsed = urlparse(resolved)
-            except ValueError:
-                # A malformed child URL must not discard its parent or siblings.
-                continue
-            if parsed.scheme in ("http", "https") and parsed.netloc:
-                return resolved
-        return None
-
-    def _find_mentioning_entry(
-        self,
-        parsed: dict[str, Any],
-        target_url: str,
-        *,
-        linking_content: frozenset[str] | None = None,
-    ) -> dict[str, Any] | None:
-        """
-        Find the h-entry that mentions the target URL.
-
-        Recursively searches through items and their children to handle nested structures.
-        """
-        items = parsed.get("items", [])
-        # First pass: look for h-entry that explicitly mentions the target
-        result = self._search_for_mentioning_entry(items, target_url, linking_content=linking_content)
-        if result:
-            return result
-
-        # Second pass: return the first h-entry found (fallback)
-        return self._search_for_any_h_entry(items)
-
-    def _search_for_mentioning_entry(
-        self,
-        items: list[dict[str, Any]],
-        target_url: str,
-        *,
-        linking_content: frozenset[str] | None = None,
-    ) -> dict[str, Any] | None:
-        """Recursively search for an h-entry that mentions the target URL."""
-        max_depth = _webmention_nested_max_depth()
-        max_items = _webmention_search_max_items()
-        searched = 0
-        stack = [(item, 0) for item in reversed(items) if isinstance(item, dict)]
-
-        while stack and searched < max_items:
-            item, depth = stack.pop()
-            searched += 1
-            if "h-entry" in item.get("type", []):
-                # Check if this entry mentions the target
-                properties = item.get("properties", {})
-
-                # Check various properties for the target URL
-                for prop in ["in-reply-to", "like-of", "repost-of", "bookmark-of", "mention-of"]:
-                    if self._property_links_to_target(properties, prop, target_url):
-                        return item
-
-                # Check content for the URL
-                content = properties.get("content", [])
-                for c in content:
-                    if isinstance(c, dict) and self._content_links_to_target(
-                        c, target_url, linking_content=linking_content
-                    ):
-                        return item
-
-            if depth >= max_depth:
-                continue
-            children = item.get("children", [])
-            stack.extend((child, depth + 1) for child in reversed(children) if isinstance(child, dict))
-
-        return None
-
-    def _property_links_to_target(self, properties: dict[str, Any], prop: str, target_url: str) -> bool:
-        """Return whether a microformats URL property matches the target."""
-        values = properties.get(prop, [])
-        if not isinstance(values, list):
-            values = [values]
-        for value in values:
-            if isinstance(value, str) and _urls_match(value, target_url):
-                return True
-            if isinstance(value, dict):
-                candidate = value.get("value")
-                if isinstance(candidate, str) and _urls_match(candidate, target_url):
-                    return True
-        return False
-
-    def _content_links_to_target(
-        self,
-        content: dict[str, Any],
-        target_url: str,
-        *,
-        linking_content: frozenset[str] | None = None,
-    ) -> bool:
-        """Return whether parsed microformats content links to the target.
-
-        For a fetched source the answer was computed by the isolated analysis
-        and is looked up in ``linking_content``. Without it the content is
-        parsed in this process, which is only acceptable for trusted HTML.
-        """
-        html = content.get("html")
-        if not isinstance(html, str):
-            return False
-        if linking_content is not None:
-            return content_html_digest(html) in linking_content
-        return _html_links_to_target(html, target_url)
-
-    def _text_links_to_target(self, value: str, target_url: str) -> bool:
-        """Return whether a plain-text URL token matches the target.
-
-        Do not use this as standalone source-link proof; Webmention source
-        verification requires a rendered link in the source page.
-        """
-        if _urls_match(value, target_url):
-            return True
-        for token in value.split():
-            candidate = _strip_plain_text_url_punctuation(token)
-            if _urls_match(candidate, target_url):
-                return True
-        return False
-
-    def _search_for_any_h_entry(self, items: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Iteratively search for any h-entry (fallback)."""
-        max_depth = _webmention_nested_max_depth()
-        max_items = _webmention_search_max_items()
-        stack: list[tuple[dict[str, Any], int]] = [(item, 0) for item in reversed(items) if isinstance(item, dict)]
-        visited = 0
-        while stack and visited < max_items:
-            item, depth = stack.pop()
-            visited += 1
-            if "h-entry" in item.get("type", []):
-                return item
-            if depth >= max_depth:
-                continue
-            children = item.get("children", [])
-            stack.extend((child, depth + 1) for child in reversed(children) if isinstance(child, dict))
-        return None
-
-    def _find_h_card_by_url(self, parsed: dict[str, Any], url: str) -> dict[str, Any] | None:
-        """
-        Find an h-card in the parsed data that has a matching URL.
-
-        Recursively searches through items and their children to handle nested structures
-        like h-feeds containing h-entries with nested h-cards.
-        """
-        items = parsed.get("items", [])
-        return self._search_items_for_h_card(items, url)
-
-    def _search_items_for_h_card(self, items: list[dict[str, Any]], url: str) -> dict[str, Any] | None:
-        """Iteratively search through items and their children for a matching h-card."""
-        max_depth = _webmention_nested_max_depth()
-        max_items = _webmention_search_max_items()
-        stack: list[tuple[dict[str, Any], int]] = [(item, 0) for item in reversed(items) if isinstance(item, dict)]
-        visited = 0
-        while stack and visited < max_items:
-            item, depth = stack.pop()
-            visited += 1
-            if "h-card" in item.get("type", []):
-                properties = item.get("properties", {})
-                urls = properties.get("url", [])
-                if not isinstance(urls, list):
-                    urls = [urls]
-                for candidate_url in urls:
-                    if isinstance(candidate_url, str) and _urls_match(candidate_url, url):
-                        return item
-            if depth >= max_depth:
-                continue
-            children = item.get("children", [])
-            stack.extend((child, depth + 1) for child in reversed(children) if isinstance(child, dict))
-        return None
-
-    def _find_h_card_by_author_reference(
-        self, parsed: dict[str, Any], author_url: str, base_url: str
-    ) -> dict[str, Any] | None:
-        """Find an h-card referenced by an author URL or same-document fragment."""
-        resolved_url = _resolve_author_url(base_url, author_url)
-        if not resolved_url:
-            return None
-        parsed_url = urlparse(resolved_url)
-
-        # A fragment only names an element of this page when the reference
-        # identifies the fetched document itself; ``/about#author`` names an
-        # element of another document and must not match a local ``id``.
-        if parsed_url.fragment and _urls_match(urldefrag(resolved_url).url, urldefrag(base_url).url):
-            h_card = self._find_h_card_by_id(parsed, parsed_url.fragment)
-            if h_card:
-                return h_card
-
-        return self._find_h_card_by_url(parsed, resolved_url)
-
-    def _find_h_card_by_id(self, parsed: dict[str, Any], element_id: str) -> dict[str, Any] | None:
-        """Find an h-card by its parsed HTML id."""
-        items = parsed.get("items", [])
-        return self._search_items_for_h_card_id(items, element_id)
-
-    def _search_items_for_h_card_id(self, items: list[dict[str, Any]], element_id: str) -> dict[str, Any] | None:
-        """Iteratively search through items and their children for an h-card with a matching id."""
-        max_depth = _webmention_nested_max_depth()
-        max_items = _webmention_search_max_items()
-        stack: list[tuple[dict[str, Any], int]] = [(item, 0) for item in reversed(items) if isinstance(item, dict)]
-        visited = 0
-        while stack and visited < max_items:
-            item, depth = stack.pop()
-            visited += 1
-            if "h-card" in item.get("type", []) and item.get("id") == element_id:
-                return item
-            if depth >= max_depth:
-                continue
-            children = item.get("children", [])
-            stack.extend((child, depth + 1) for child in reversed(children) if isinstance(child, dict))
-        return None
-
-    def _extract_author(self, h_entry: dict[str, Any], parsed: dict[str, Any], base_url: str) -> dict[str, str]:
-        """
-        Extract author information from h-entry.
-
-        Implements the receive-side local/same-page portion of the microformats2 authorship algorithm:
-        - Extracts author from nested h-card in author property
-        - Resolves author URL references to h-cards on the same page
-        - Uses rel=author references to h-cards already parsed from the page
-        - Falls back to a single unambiguous page-level h-card when no explicit author exists
-        - Falls back to using URL as name if no h-card found
-
-        Does NOT currently implement:
-        - Fetching remote author URLs
-
-        See: https://indieweb.org/authorship
-        """
-        properties = h_entry.get("properties", {})
-        author_data = properties.get("author", [])
-
-        if author_data:
-            author = author_data[0] if isinstance(author_data, list) else author_data
-            return self._extract_explicit_author(author, parsed, base_url)
-
-        rel_author = self._find_author_from_rel_author(parsed, base_url)
-        if rel_author:
-            return rel_author
-
-        return self._find_page_h_card_author(parsed, base_url)
-
-    def _extract_explicit_author(
-        self, author: str | dict[str, Any], parsed: dict[str, Any], base_url: str
-    ) -> dict[str, str]:
-        """Extract author data from an h-entry author property."""
-        if isinstance(author, str):
-            if self._is_author_url_reference(author):
-                h_card = self._find_h_card_by_author_reference(parsed, author, base_url)
-                if h_card:
-                    return self._extract_h_card_author(h_card, base_url)
-                # If no h-card found, use URL as both url and name (fallback to previous behavior)
-                # This ensures something is visible to users even when the h-card is missing
-                resolved_author_url = _resolve_author_url(base_url, author)
-                if not resolved_author_url:
-                    return {}
-                return {"url": resolved_author_url, "name": resolved_author_url, "photo": ""}
-            # Otherwise, it's a plain text name
-            return {"name": author}
-
-        # If author is an h-card
-        if isinstance(author, dict):
-            # Check if it's a microformat object with properties
-            if "properties" in author:
-                author_props = author.get("properties", {})
-            else:
-                # Might be a simplified format
-                author_props = author
-
-            return self._extract_author_properties(author_props, base_url)
-
-        return {}
-
-    def _is_author_url_reference(self, value: str) -> bool:
-        """Return whether a string author value should be treated as a URL reference."""
-        if value.startswith(("/", "./", "../", "#")):
-            return True
-        try:
-            parsed = urlparse(value)
-        except ValueError:
-            # Malformed URL syntax (for example an unbalanced IPv6 bracket) is
-            # still a URL reference; it must not become a display name.
-            return True
-        return parsed.scheme in ("http", "https")
-
-    def _find_author_from_rel_author(self, parsed: dict[str, Any], base_url: str) -> dict[str, str]:
-        """Resolve rel=author links to h-cards already present in the parsed source document."""
-        rels = parsed.get("rels", {})
-        author_urls = rels.get("author", [])
-        if not isinstance(author_urls, list):
-            author_urls = [author_urls]
-
-        for author_url in author_urls:
-            if not isinstance(author_url, str):
-                continue
-            h_card = self._find_h_card_by_author_reference(parsed, author_url, base_url)
-            if h_card:
-                return self._extract_h_card_author(h_card, base_url)
-
-        return {}
-
-    def _find_page_h_card_author(self, parsed: dict[str, Any], base_url: str) -> dict[str, str]:
-        """Use a single page-level h-card as a conservative fallback author."""
-        h_cards = self._find_page_level_h_cards(parsed)
-        if len(h_cards) != 1:
-            return {}
-        return self._extract_h_card_author(h_cards[0], base_url)
-
-    def _find_page_level_h_cards(self, parsed: dict[str, Any]) -> list[dict[str, Any]]:
-        """Find h-cards outside h-entry items for page-level authorship fallback."""
-        items = parsed.get("items", [])
-        return self._collect_page_level_h_cards(items)
-
-    def _collect_page_level_h_cards(
-        self, items: list[dict[str, Any]], inside_h_entry: bool = False
-    ) -> list[dict[str, Any]]:
-        """Iteratively collect h-cards that are not descendants of an h-entry."""
-        max_depth = _webmention_nested_max_depth()
-        max_items = _webmention_search_max_items()
-        h_cards: list[dict[str, Any]] = []
-        stack: list[tuple[dict[str, Any], int, bool]] = [
-            (item, 0, inside_h_entry) for item in reversed(items) if isinstance(item, dict)
-        ]
-        visited = 0
-        while stack and visited < max_items:
-            item, depth, current_inside = stack.pop()
-            visited += 1
-            item_types = item.get("type", [])
-            item_inside_h_entry = current_inside or "h-entry" in item_types
-            if "h-card" in item_types and not item_inside_h_entry:
-                h_cards.append(item)
-            if depth >= max_depth:
-                continue
-            children = item.get("children", [])
-            stack.extend(
-                (child, depth + 1, item_inside_h_entry) for child in reversed(children) if isinstance(child, dict)
-            )
-        return h_cards
-
-    def _extract_h_card_author(self, h_card: dict[str, Any], base_url: str) -> dict[str, str]:
-        """Extract normalized author fields from an h-card item."""
-        return self._extract_author_properties(h_card.get("properties", {}), base_url)
-
-    def _extract_author_properties(self, properties: dict[str, Any], base_url: str) -> dict[str, str]:
-        """Extract author properties and resolve relative URL fields."""
-        result = {
-            "name": self._get_first_property(properties, "name"),
-            "url": self._get_first_property(properties, "url"),
-            "photo": self._get_first_property(properties, "photo"),
-        }
-
-        if result["url"]:
-            result["url"] = _resolve_author_url(base_url, result["url"])
-        if result["photo"]:
-            result["photo"] = _resolve_author_url(base_url, result["photo"])
-
-        return result
-
-    def _extract_content(self, h_entry: dict[str, Any]) -> dict[str, str]:
-        """Extract content from h-entry."""
-        return extract_entry_content(h_entry)
-
-    def _extract_published(self, h_entry: dict[str, Any]) -> datetime | None:
-        """Extract published date from h-entry."""
-        properties = h_entry.get("properties", {})
-        published = self._get_first_property(properties, "published")
-
-        if published:
-            try:
-                # Parse ISO format datetime
-                if isinstance(published, str):
-                    published = published.strip()
-                    # Handle timezone-aware datetime strings
-                    if published.endswith("Z"):
-                        published = published[:-1] + "+00:00"
-                    else:
-                        published = ISO8601_OFFSET_WITHOUT_COLON_RE.sub(r"\1:\2", published)
-                    parsed_published = datetime.fromisoformat(published)
-                    if not _published_instant_is_representable(parsed_published):
-                        logger.warning(f"Dropped unrepresentable published date ({text_fingerprint(str(published))})")
-                        return None
-                    return parsed_published
-            except ValueError:
-                logger.warning(f"Failed to parse published date ({text_fingerprint(str(published))})")
-
-        return None
-
-    def _determine_mention_type(self, h_entry: dict[str, Any], target_url: str) -> str:
-        """Determine the type of mention."""
-        properties = h_entry.get("properties", {})
-
-        # Check for specific mention types
-        if self._property_links_to_target(properties, "in-reply-to", target_url):
-            return "reply"
-        elif self._property_links_to_target(properties, "like-of", target_url):
-            return "like"
-        elif self._property_links_to_target(properties, "repost-of", target_url):
-            return "repost"
-        elif self._property_links_to_target(properties, "bookmark-of", target_url):
-            return "mention"  # Treat bookmarks as mentions for now
-
-        # Default to generic mention
-        return "mention"
-
-    def _get_first_property(self, properties: dict[str, Any], key: str) -> str:
-        """Get the first value of a property."""
-        return first_property_value(properties, key)
-
     def _get_local_profile(self, author_url: str, *, source_url: str | None = None) -> Profile | None:
         """Return a local profile only when a local source page claimed it.
 
@@ -1925,48 +1246,6 @@ class WebmentionProcessor:
             return None
 
         return _lookup_profile_by_canonical_url(author_url, author_key)
-
-
-def _published_instant_is_representable(value: datetime) -> bool:
-    """Return whether ``value`` can be stored and later shown in any time zone.
-
-    A well-formed offset timestamp near ``datetime.min``/``datetime.max`` can
-    parse but fall outside the calendar once shifted to UTC, which makes the
-    database write raise ``OverflowError``; a UTC instant right at the edge can
-    still overflow when a template converts it to a local zone. Instants within
-    one day of either edge are therefore rejected (real UTC offsets stay below
-    a day). Naive values keep their existing interpretation: with ``USE_TZ``
-    Django reads them in the default time zone, so they are checked in that
-    zone and returned unchanged.
-    """
-    try:
-        if timezone.is_naive(value):
-            if not settings.USE_TZ:
-                return True
-            value = value.replace(tzinfo=timezone.get_default_timezone())
-        instant = value.astimezone(UTC).replace(tzinfo=None)
-    except (OverflowError, ValueError):
-        return False
-    return PUBLISHED_INSTANT_MIN <= instant <= PUBLISHED_INSTANT_MAX
-
-
-def _resolve_author_url(base_url: str, value: str) -> str:
-    """Resolve an author URL or photo against ``base_url``, or return ``""`` if it is malformed.
-
-    Remote author values are attacker-controlled; malformed syntax such as an
-    unbalanced IPv6 bracket makes :func:`urllib.parse.urljoin` raise
-    ``ValueError``. Such a value is dropped so the remaining author fields, the
-    response that carries it and its siblings are still processed.
-    """
-    try:
-        resolved = urljoin(base_url, value)
-        parsed = urlparse(resolved)
-        # Accessing hostname/port validates bracketed hosts and port numbers.
-        _ = parsed.hostname
-        _ = parsed.port
-    except ValueError:
-        return ""
-    return resolved
 
 
 def _canonical_profile_url(value: str) -> str | None:

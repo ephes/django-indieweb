@@ -19,7 +19,6 @@ from django.db.models import Case, F, Q, Value, When
 from django.utils import timezone
 
 from .http_client import (
-    SAFE_HTTP_DEFAULT_LIMITS,
     SAFE_HTTP_DEFAULT_TIMEOUT,
     AddressResolver,
     HTTPResponseTooLarge,
@@ -28,15 +27,15 @@ from .http_client import (
     UnsafeHTTPUrlError,
     WebmentionRedirectError,
     default_address_resolver,
-    disable_client_cookies,
     is_safe_http_url,
-    outbound_user_agent,
+    new_outbound_client,
     request_with_webmention_redirects,
     stream_with_safe_redirects,
     validate_safe_http_url,
 )
 from .log_redaction import redact_url
 from .models import WebmentionOutboundTarget
+from .number_settings import optional_positive_int_setting, positive_int_setting
 
 logger = logging.getLogger(__name__)
 
@@ -110,8 +109,8 @@ def _mark_history_error(result: dict, error: Exception) -> None:
 
 
 def _source_deadline(deadline: float | None = None) -> float:
-    budget = _positive_int_setting(
-        "INDIEWEB_WEBMENTION_SOURCE_TOTAL_TIMEOUT_SECONDS", DEFAULT_WEBMENTION_SOURCE_TOTAL_TIMEOUT_SECONDS
+    budget = positive_int_setting(
+        logger, "INDIEWEB_WEBMENTION_SOURCE_TOTAL_TIMEOUT_SECONDS", DEFAULT_WEBMENTION_SOURCE_TOTAL_TIMEOUT_SECONDS
     )
     own_deadline = time.monotonic() + budget
     return min(own_deadline, deadline) if deadline is not None else own_deadline
@@ -215,48 +214,27 @@ def _webmention_strict_redirects() -> bool:
 
 
 def _sender_fetch_max_bytes() -> int | None:
-    return _optional_positive_int_setting(
-        "INDIEWEB_WEBMENTION_FETCH_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES
+    return optional_positive_int_setting(
+        logger, "INDIEWEB_WEBMENTION_FETCH_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_FETCH_MAX_BYTES
     )
 
 
 def _sender_response_max_bytes() -> int | None:
     """Return the decoded POST response cap; only explicit None disables it."""
-    return _optional_positive_int_setting(
-        "INDIEWEB_WEBMENTION_RESPONSE_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_RESPONSE_MAX_BYTES
+    return optional_positive_int_setting(
+        logger, "INDIEWEB_WEBMENTION_RESPONSE_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_RESPONSE_MAX_BYTES
     )
 
 
 def _sender_head_max_bytes() -> int | None:
-    return _optional_positive_int_setting(
-        "INDIEWEB_WEBMENTION_HEAD_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_HEAD_MAX_BYTES
+    return optional_positive_int_setting(
+        logger, "INDIEWEB_WEBMENTION_HEAD_MAX_BYTES", DEFAULT_WEBMENTION_SENDER_HEAD_MAX_BYTES
     )
 
 
-def _positive_int_setting(name: str, default: int) -> int:
-    configured = getattr(settings, name, default)
-    try:
-        if isinstance(configured, bool):
-            raise ValueError("booleans are not counts")
-        parsed = int(configured)
-        if parsed <= 0 or (not isinstance(configured, str) and configured != parsed):
-            raise ValueError("counts must be positive integers")
-    except (TypeError, ValueError, OverflowError):
-        logger.warning("Ignoring invalid %s value; using default %s", name, default)
-        return default
-    return parsed
-
-
-def _optional_positive_int_setting(name: str, default: int) -> int | None:
-    configured = getattr(settings, name, default)
-    if configured is None:
-        return None
-    return _positive_int_setting(name, default)
-
-
 def _salmention_resend_cooldown() -> timedelta:
-    seconds = _positive_int_setting(
-        "INDIEWEB_SALMENTION_RESEND_COOLDOWN_SECONDS", DEFAULT_SALMENTION_RESEND_COOLDOWN_SECONDS
+    seconds = positive_int_setting(
+        logger, "INDIEWEB_SALMENTION_RESEND_COOLDOWN_SECONDS", DEFAULT_SALMENTION_RESEND_COOLDOWN_SECONDS
     )
     try:
         return timedelta(seconds=seconds)
@@ -266,8 +244,8 @@ def _salmention_resend_cooldown() -> timedelta:
 
 
 def _salmention_success_cutoff() -> timedelta | None:
-    seconds = _optional_positive_int_setting(
-        "INDIEWEB_SALMENTION_SUCCESS_CUTOFF_SECONDS", DEFAULT_SALMENTION_SUCCESS_CUTOFF_SECONDS
+    seconds = optional_positive_int_setting(
+        logger, "INDIEWEB_SALMENTION_SUCCESS_CUTOFF_SECONDS", DEFAULT_SALMENTION_SUCCESS_CUTOFF_SECONDS
     )
     if seconds is None:
         return None
@@ -279,7 +257,8 @@ def _salmention_success_cutoff() -> timedelta | None:
 
 
 def _salmention_max_consecutive_failures() -> int:
-    return _positive_int_setting(
+    return positive_int_setting(
+        logger,
         "INDIEWEB_SALMENTION_MAX_CONSECUTIVE_FAILURES",
         DEFAULT_SALMENTION_MAX_CONSECUTIVE_FAILURES,
     )
@@ -308,14 +287,16 @@ def _canonical_destination_host(url: str) -> str | None:
 
 
 def _webmention_max_targets_per_source() -> int | None:
-    return _optional_positive_int_setting(
+    return optional_positive_int_setting(
+        logger,
         "INDIEWEB_WEBMENTION_MAX_TARGETS_PER_SOURCE",
         DEFAULT_WEBMENTION_MAX_TARGETS_PER_SOURCE,
     )
 
 
 def _webmention_max_targets_per_host() -> int | None:
-    return _optional_positive_int_setting(
+    return optional_positive_int_setting(
+        logger,
         "INDIEWEB_WEBMENTION_MAX_TARGETS_PER_HOST",
         DEFAULT_WEBMENTION_MAX_TARGETS_PER_HOST,
     )
@@ -468,18 +449,7 @@ class WebmentionSender:
             return None
 
         close_client = client is None
-        http_client = (
-            client
-            if client is not None
-            else disable_client_cookies(
-                httpx.Client(
-                    verify=True,
-                    trust_env=False,
-                    limits=SAFE_HTTP_DEFAULT_LIMITS,
-                    headers={"User-Agent": outbound_user_agent()},
-                )
-            )
-        )
+        http_client = client if client is not None else new_outbound_client()
         resolver = default_address_resolver if close_client else None
         try:
             return self._request_endpoint(http_client, target_url, resolver, request_deadline)
@@ -657,18 +627,7 @@ class WebmentionSender:
             Dict with 'success', 'status_code', and optionally 'error'
         """
         close_client = client is None
-        http_client = (
-            client
-            if client is not None
-            else disable_client_cookies(
-                httpx.Client(
-                    verify=True,
-                    trust_env=False,
-                    limits=SAFE_HTTP_DEFAULT_LIMITS,
-                    headers={"User-Agent": outbound_user_agent()},
-                )
-            )
-        )
+        http_client = client if client is not None else new_outbound_client()
         resolver = default_address_resolver if close_client else None
         try:
             validate_safe_http_url(endpoint, resolver=resolver)
@@ -733,18 +692,7 @@ class WebmentionSender:
             HTML content or None if error
         """
         close_client = client is None
-        http_client = (
-            client
-            if client is not None
-            else disable_client_cookies(
-                httpx.Client(
-                    verify=True,
-                    trust_env=False,
-                    limits=SAFE_HTTP_DEFAULT_LIMITS,
-                    headers={"User-Agent": outbound_user_agent()},
-                )
-            )
-        )
+        http_client = client if client is not None else new_outbound_client()
         resolver = default_address_resolver if close_client else None
         try:
             validate_safe_http_url(url, resolver=resolver)
@@ -983,8 +931,8 @@ class WebmentionSender:
         historical_targets = set(history.filter(target_url__in=selected).values_list("target_url", flat=True))
         max_targets = _webmention_max_targets_per_source()
         max_host = _webmention_max_targets_per_host()
-        scan_limit = _positive_int_setting(
-            "INDIEWEB_SALMENTION_HISTORY_SCAN_LIMIT", DEFAULT_SALMENTION_HISTORY_SCAN_LIMIT
+        scan_limit = positive_int_setting(
+            logger, "INDIEWEB_SALMENTION_HISTORY_SCAN_LIMIT", DEFAULT_SALMENTION_HISTORY_SCAN_LIMIT
         )
         host_counts: dict[str | None, int] = {}
         for url in selected:

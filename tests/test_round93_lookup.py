@@ -89,5 +89,6 @@ def test_canonical_lookup_stops_at_second_match(caplog):
     with patch("indieweb.processors._canonical_profile_url", wraps=_canonical_profile_url) as canonical:
         assert _lookup_profile_by_canonical_url(url, url) is None
     assert canonical.call_count == 2
-    assert "30" not in caplog.text
-    assert "synthetic-" not in caplog.text
+    messages = " ".join(caplog.messages)
+    assert "30" not in messages
+    assert "synthetic-" not in messages

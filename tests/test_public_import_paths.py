@@ -91,6 +91,7 @@ def test_published_modules_keep_their_logger(module_name: str) -> None:
         ("indieweb.body_limit", "indieweb.views"),
         ("indieweb.indieauth", "indieweb.views"),
         ("indieweb.micropub_media", "indieweb.views"),
+        ("indieweb.webmention_microformats", "indieweb.processors"),
     ],
 )
 def test_moved_code_logs_under_its_old_name(module_name: str, logger_name: str) -> None:
