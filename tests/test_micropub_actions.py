@@ -43,7 +43,7 @@ class _ProxyJson:
 
     Used by tests that need to force ``json.loads`` to raise a specific
     exception (e.g. ``RecursionError``) without disturbing other ``json``
-    callsites in the same import. Patches ``indieweb.views.json`` for
+    callsites in the same import. Patches ``indieweb.micropub_requests.json`` for
     the duration of the test.
     """
 
@@ -720,7 +720,7 @@ class TestMicropubMalformedJsonBody:
         Triggering that path in a test by interpreter stack alone is
         non-portable across Python versions and stack-budget changes
         (3.12 and 3.14 both touched this), so we monkeypatch
-        ``json.loads`` in the views module to raise ``RecursionError``
+        ``json.loads`` in the request module to raise ``RecursionError``
         deterministically and assert the view classifies it as a
         malformed body.
         """
@@ -729,7 +729,7 @@ class TestMicropubMalformedJsonBody:
         def raising_loads(*_args, **_kwargs):
             raise RecursionError("simulated deeply nested JSON body")
 
-        monkeypatch.setattr("indieweb.views.json", _ProxyJson(json_module, loads=raising_loads))
+        monkeypatch.setattr("indieweb.micropub_requests.json", _ProxyJson(json_module, loads=raising_loads))
 
         token = _make_token(user, "create")
         response = client.post(
@@ -752,7 +752,7 @@ class TestMicropubMalformedJsonBody:
         def raising_loads(*_args, **_kwargs):
             raise RecursionError("simulated deeply nested JSON body")
 
-        monkeypatch.setattr("indieweb.views.json", _ProxyJson(json_module, loads=raising_loads))
+        monkeypatch.setattr("indieweb.micropub_requests.json", _ProxyJson(json_module, loads=raising_loads))
 
         token = _make_token(user, "create update")
         response = client.post(

@@ -362,7 +362,7 @@ def test_media_preflight_short_circuits_before_auth_and_storage(client, settings
 
     with (
         patch.object(TokenAuthMixin, "authenticated", return_value=False) as authenticated,
-        patch("indieweb.views.default_storage.save") as storage_save,
+        patch("indieweb.micropub_media.default_storage.save") as storage_save,
     ):
         response = _preflight(client, url)
 

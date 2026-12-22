@@ -5,24 +5,15 @@ import json
 import logging
 import math
 import re
-import uuid
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack
-from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
-from email.message import Message
-from pathlib import PurePath
-from tempfile import SpooledTemporaryFile
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse, urlsplit
 
-import filetype
 from django.conf import settings
 from django.contrib.auth.views import redirect_to_login
 from django.contrib.sites.models import Site
-from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.core.files.base import File
-from django.core.files.storage import default_storage
+from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import UploadedFile
 from django.core.paginator import Paginator
 from django.core.validators import URLValidator
@@ -87,6 +78,49 @@ from .log_redaction import (
     redact_token,
     redact_url,
     redact_url_origin,
+)
+from .micropub_media import (  # noqa: F401 - published names stay importable from this module
+    DEFAULT_MICROPUB_MEDIA_ALLOWED_TYPES,
+    DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_BYTES,
+    DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_COUNT,
+    DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_TOTAL_BYTES,
+    MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES,
+    MICROPUB_MEDIA_STORAGE_PREFIX,
+    MICROPUB_MEDIA_TYPE_ALIASES,
+    MICROPUB_MEDIA_TYPE_EXTENSIONS,
+    MICROPUB_MEDIA_TYPE_PREFERRED_SUFFIX,
+    MicropubMediaUploadError,
+    delete_stored_uploads,
+    store_upload,
+    store_uploads,
+)
+from .micropub_requests import (  # noqa: F401 - published names stay importable from this module
+    MICROPUB_DEFAULT_SERVER_MANAGED_PROPERTIES,
+    MICROPUB_FORM_CREATE_LIST_PROPERTIES,
+    MICROPUB_FORM_CREATE_PROPERTIES,
+    MICROPUB_HTTP_URL_VALIDATOR,
+    MICROPUB_PUBLICATION_PROPERTIES,
+    MICROPUB_QUERY_MAX_OFFSET,
+    MICROPUB_URL_CREATE_PROPERTIES,
+    MicropubInvalidProperties,
+    MicropubUnsupportedFileField,
+    MicropubUnsupportedPublication,
+    check_publication_properties,
+    filtered_query_items,
+    has_invalid_url_property,
+    has_malformed_json,
+    has_server_managed_property,
+    json_payload,
+    normalize_slug_property,
+    parse_form_properties,
+    parse_json_properties,
+    query_page,
+    request_content_type,
+    submitted_action,
+    submitted_url,
+    update_operations,
+    updates_have_invalid_url_property,
+    updates_have_server_managed_property,
 )
 from .models import Auth, Token, Webmention, WebSubSubscription
 from .parse_isolation import WebmentionParseCapacityError
@@ -188,6 +222,8 @@ INDIEAUTH_METADATA_SCOPES_SUPPORTED = ("create", "update", "delete", "undelete",
 INDIEAUTH_SERVICE_DOCUMENTATION_URL = "https://django-indieweb.readthedocs.io/en/latest/indieauth.html"
 INDIEAUTH_WELL_KNOWN_METADATA_PATH = "/.well-known/oauth-authorization-server"
 MICROPUB_MEDIA_SCOPE = "media"
+# Each action needs the scope of the same name.
+MICROPUB_ENTRY_ACTIONS = ("update", "delete", "undelete")
 SUPPORTED_MICROPUB_QUERIES = (
     "config",
     "source",
@@ -197,100 +233,15 @@ SUPPORTED_MICROPUB_QUERIES = (
     "media-endpoint",
     "post-types",
 )
-MICROPUB_FORM_CREATE_PROPERTIES = (
-    "content",
-    "name",
-    "summary",
-    "description",
-    "category",
-    "location",
-    "start",
-    "end",
-    "in-reply-to",
-    "bookmark-of",
-    "like-of",
-    "repost-of",
-    "rsvp",
-    "url",
-    "published",
-    "photo",
-    "audio",
-    "video",
-    "syndication",
-    "mp-slug",
-    "mp-channel",
-    "mp-photo-alt",
-    "mp-syndicate-to",
-)
-MICROPUB_FORM_CREATE_LIST_PROPERTIES = (
-    "content",
-    "photo",
-    "audio",
-    "video",
-    "category",
-    "mp-channel",
-    "mp-photo-alt",
-    "mp-syndicate-to",
-)
-# Who may see a post: the property and the handler attribute naming its supported values.
-MICROPUB_PUBLICATION_PROPERTIES = {
-    "post-status": "supported_post_statuses",
-    "visibility": "supported_visibilities",
-}
-MICROPUB_DEFAULT_SERVER_MANAGED_PROPERTIES = frozenset({"uid", "author"})
-MICROPUB_URL_CREATE_PROPERTIES = frozenset(
-    {"photo", "audio", "video", "in-reply-to", "like-of", "repost-of", "bookmark-of", "syndication"}
-)
 
 
-def _configured_server_managed_properties() -> frozenset[str]:
-    """Return the deny-list of server-managed Micropub property names.
+def _micropub_handler_error(operation: str, context: str, exc: Exception) -> HttpResponse:
+    """Log a handler failure and return its response: ``400`` for ``ValueError``, otherwise ``500``.
 
-    The default set (``uid``, ``author``) can be extended by hosts that key on
-    additional reserved property names via ``INDIEWEB_MICROPUB_SERVER_MANAGED_PROPERTIES``.
-    Configured names extend rather than replace the defaults so the spec-mandated
-    server-managed properties are always rejected.
-    """
-    extra = getattr(settings, "INDIEWEB_MICROPUB_SERVER_MANAGED_PROPERTIES", ())
-    if extra is None:
-        return MICROPUB_DEFAULT_SERVER_MANAGED_PROPERTIES
-    if isinstance(extra, str):
-        extra_iter: tuple[str, ...] = (extra,)
-    else:
-        extra_iter = tuple(extra)
-    return MICROPUB_DEFAULT_SERVER_MANAGED_PROPERTIES | frozenset(
-        name.lower() for name in extra_iter if isinstance(name, str) and name
-    )
-
-
-# Fixed protocol domain, independent of the platform's native integer size.
-MICROPUB_QUERY_MAX_OFFSET = 2**31 - 1
-
-
-def _micropub_query_page(request: HttpRequest) -> tuple[int, int]:
-    """Return bounded source/media paging arguments or reject invalid input."""
-    default = getattr(settings, "INDIEWEB_MICROPUB_QUERY_DEFAULT_LIMIT", 20)
-    maximum = getattr(settings, "INDIEWEB_MICROPUB_QUERY_MAX_LIMIT", 100)
-    if (
-        type(default) is not int
-        or type(maximum) is not int
-        or not 1 <= default <= maximum <= MICROPUB_QUERY_MAX_OFFSET
-    ):
-        raise ImproperlyConfigured(
-            "Micropub query limits must be integers with 1 <= "
-            "INDIEWEB_MICROPUB_QUERY_DEFAULT_LIMIT <= INDIEWEB_MICROPUB_QUERY_MAX_LIMIT <= 2147483647"
-        )
-    limit = int(request.GET.get("limit", default))
-    offset = int(request.GET.get("offset", 0))
-    if not 1 <= limit <= maximum or not 0 <= offset <= MICROPUB_QUERY_MAX_OFFSET:
-        raise ValueError("unsupported Micropub query page")
-    return limit, offset
-
-
-def _log_micropub_handler_error(operation: str, context: str, exc: Exception) -> None:
-    """Log a handler failure by exception class; adapter exception messages are never logged.
-
-    Unexpected errors keep a message-free traceback in passthrough mode only.
+    A database error or handler bug must not look like a client error that is
+    pointless to retry. The log names the exception class; adapter exception
+    messages are never logged. Unexpected errors keep a message-free traceback
+    in passthrough mode only.
     """
     rejected = isinstance(exc, ValueError)
     prefix = f"{operation} rejected" if rejected else f"Unexpected error in {operation}"
@@ -302,410 +253,36 @@ def _log_micropub_handler_error(operation: str, context: str, exc: Exception) ->
         type(exc).__name__[:80],
         exc_info=exc_info_without_messages(exc) if not rejected and configured_mode() == "passthrough" else False,
     )
+    return _invalid_request() if rejected else HttpResponse(status=500)
 
 
-MICROPUB_MEDIA_STORAGE_PREFIX = "indieweb/media"
-DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_BYTES = 10 * 1024 * 1024
-DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_COUNT = 10
-DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_TOTAL_BYTES = 50 * 1024 * 1024
-DEFAULT_MICROPUB_MEDIA_ALLOWED_TYPES = (
-    "image/jpeg",
-    "image/png",
-    "image/gif",
-    "image/webp",
-    "image/heic",
-    "image/heif",
-    "audio/mpeg",
-    "audio/mp4",
-    "audio/ogg",
-    "audio/wav",
-    "audio/webm",
-    "video/mp4",
-    "video/quicktime",
-    "video/ogg",
-    "video/webm",
-)
-MICROPUB_MEDIA_TYPE_ALIASES = {
-    "audio/mp3": "audio/mpeg",
-    "audio/x-m4a": "audio/mp4",
-    "audio/x-wav": "audio/wav",
-}
-# WebM, Ogg and MP4 hold audio or video in one container, and the signature
-# often only names the container. Per declared type: the types sniffing may
-# report for it. An MP4 recording is ``audio/mp4`` only with the brand ``M4A``.
-MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES = {
-    "audio/mp4": ("audio/mp4", "video/mp4"),
-    "audio/webm": ("video/webm",),
-    "video/ogg": ("audio/ogg",),
-}
-MICROPUB_MEDIA_TYPE_EXTENSIONS = {
-    "image/jpeg": (".jpg", ".jpeg"),
-    "image/png": (".png",),
-    "image/gif": (".gif",),
-    "image/webp": (".webp",),
-    "image/heic": (".heic",),
-    "image/heif": (".heif",),
-    "audio/mpeg": (".mp3", ".mpeg", ".mpga"),
-    "audio/mp4": (".m4a", ".mp4"),
-    "audio/ogg": (".ogg", ".oga"),
-    "audio/wav": (".wav",),
-    "audio/webm": (".webm",),
-    "video/mp4": (".mp4", ".m4v"),
-    "video/quicktime": (".mov", ".qt"),
-    "video/ogg": (".ogv", ".ogg"),
-    "video/webm": (".webm",),
-}
-MICROPUB_MEDIA_TYPE_PREFERRED_SUFFIX = {
-    content_type: suffixes[0] for content_type, suffixes in MICROPUB_MEDIA_TYPE_EXTENSIONS.items()
-}
-MICROPUB_HTTP_URL_VALIDATOR = URLValidator(schemes=["http", "https"])
+def _invalid_request() -> HttpResponse:
+    """Return the standard 400 plain-text body the Micropub endpoints use for client errors."""
+    return HttpResponse("invalid_request", status=400)
 
 
-def _normalized_micropub_host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
-    """Return a comparable host/port tuple, ignoring explicit default ports."""
-    try:
-        parsed = urlparse(f"//{netloc}")
-        port = parsed.port
-    except ValueError:
-        return None
-    if not parsed.hostname:
-        return None
-    default_port = 443 if scheme == "https" else 80 if scheme == "http" else None
-    return parsed.hostname.lower(), None if port == default_port else port
+def _not_implemented() -> HttpResponse:
+    return HttpResponse("not_implemented", status=501)
 
 
-def _micropub_absolute_url_is_same_request_host(request: HttpRequest, url: str) -> bool:
-    """Return whether absolute ``url`` uses a canonical origin, or the request host when none is configured."""
-    return micropub_urls.absolute_url_is_local(request, url)
+def _json_response(body: dict[str, Any]) -> HttpResponse:
+    # Not ``JsonResponse``: its encoder also accepts dates, decimals and UUIDs.
+    return HttpResponse(json.dumps(body), content_type="application/json")
 
 
-def _micropub_action_url_is_same_host(request: HttpRequest, url: str) -> bool:
-    """Return whether a Micropub action URL is local to the site (see ``indieweb.micropub_urls``)."""
-    return micropub_urls.action_url_is_local(request, url)
-
-
-@dataclass(frozen=True)
-class _ValidatedMicropubMediaUpload:
-    upload: UploadedFile
-    content_type: str
-    suffix: str
-
-
-class _MicropubInvalidProperties(ValueError):
-    """A microformats2 JSON create that does not have the microformats2 shape."""
-
-
-class _MicropubUnsupportedFileField(ValueError):
-    """A multipart create with a file in a field that cannot be stored."""
-
-
-class _MicropubUnsupportedPublication(ValueError):
-    """A ``post-status`` or ``visibility`` the site cannot honour; the message goes to the client."""
-
-
-class _MicropubMediaUploadError(Exception):
-    """Internal exception carrying the HTTP status for upload validation/storage failures."""
-
-    def __init__(self, status_code: int) -> None:
-        self.status_code = status_code
-        super().__init__(status_code)
+def _paged_response(items: list[dict[str, Any]], *, limit: int, offset: int, total: int | None) -> HttpResponse:
+    """Return one page of a Micropub source or media list."""
+    paging = {"limit": limit, "offset": offset}
+    if total is not None:
+        paging["total"] = total
+    return _json_response({"items": items, "paging": paging})
 
 
 class _WebmentionEnqueueError(Exception):
     """Internal exception for configured Webmention enqueue failures."""
 
 
-def _content_type_header_value(value: str | None) -> str:
-    """Return a lowercased media type from a Content-Type header value."""
-    if not value:
-        return ""
-    message = Message()
-    message["content-type"] = value
-    return message.get_content_type().lower()
-
-
-def _request_content_type(request: HttpRequest) -> str:
-    """Return the structured request Content-Type without parameters."""
-    return _content_type_header_value(request.headers.get("content-type") or request.content_type)
-
-
-_MICROPUB_JSON_UNSET = object()
-_MICROPUB_JSON_INVALID = object()
-
-
-def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    """Reject ambiguous JSON members at every object depth."""
-    result: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate JSON member")
-        result[key] = value
-    return result
-
-
-def _load_micropub_json_object(request: HttpRequest) -> dict[str, Any] | object | None:
-    """Parse the JSON body of a Micropub or Micropub-media request once per request.
-
-    Returns:
-        - The parsed ``dict`` when the body is a valid JSON object.
-        - ``None`` when the request is not ``application/json``.
-        - The ``_MICROPUB_JSON_INVALID`` sentinel when the body is malformed
-          (syntax error, duplicate members, invalid UTF-8, excessive integer
-          digits, or recursion-limited) or decodes to a non-object value.
-
-    The parsed result is cached on the request so each authenticated body is
-    parsed at most once, regardless of how many helpers consume it.
-    ``RecursionError`` from extremely deeply nested JSON is treated as a
-    malformed body rather than escaping as an authenticated HTTP 500.
-    """
-    if _request_content_type(request) != "application/json":
-        return None
-    cached = getattr(request, "_indieweb_micropub_json_payload", _MICROPUB_JSON_UNSET)
-    if cached is not _MICROPUB_JSON_UNSET:
-        return cached
-    try:
-        payload = json.loads(request.body, object_pairs_hook=_unique_json_object)
-    except (ValueError, AttributeError, RecursionError):
-        result: dict[str, Any] | object = _MICROPUB_JSON_INVALID
-    else:
-        result = payload if isinstance(payload, dict) else _MICROPUB_JSON_INVALID
-    request._indieweb_micropub_json_payload = result  # type: ignore[attr-defined]
-    return result
-
-
-def _canonical_upload_content_type(value: str | None) -> str:
-    """Return the canonical media type used for Micropub upload policy checks."""
-    content_type = _content_type_header_value(value)
-    return MICROPUB_MEDIA_TYPE_ALIASES.get(content_type, content_type)
-
-
-def _micropub_media_storage_name(suffix: str) -> str:
-    """Return an unguessable storage key using a server-selected filename suffix."""
-    return f"{MICROPUB_MEDIA_STORAGE_PREFIX}/{uuid.uuid4().hex}{suffix}"
-
-
-def _absolute_storage_url(request: HttpRequest, stored_name: str) -> str:
-    url = default_storage.url(stored_name)
-    if url.startswith(("http://", "https://")):
-        return url
-    return request.build_absolute_uri(url)
-
-
-def _upload_size_allowed(upload: UploadedFile) -> bool:
-    max_bytes = getattr(settings, "INDIEWEB_MEDIA_MAX_UPLOAD_BYTES", DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_BYTES)
-    if max_bytes is None:
-        return True
-    if upload.size is None:
-        # Custom upload handler with unknown size; reject rather than storing an unbounded file.
-        return False
-    return upload.size <= int(max_bytes)
-
-
-def _upload_count_allowed(uploads: list[UploadedFile]) -> bool:
-    max_uploads = getattr(settings, "INDIEWEB_MEDIA_MAX_UPLOAD_COUNT", DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_COUNT)
-    if max_uploads is None:
-        return True
-    return len(uploads) <= int(max_uploads)
-
-
-def _upload_total_size_allowed(uploads: list[UploadedFile]) -> bool:
-    max_bytes = getattr(
-        settings, "INDIEWEB_MEDIA_MAX_UPLOAD_TOTAL_BYTES", DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_TOTAL_BYTES
-    )
-    if max_bytes is None:
-        return True
-    total_size = 0
-    for upload in uploads:
-        if upload.size is None:
-            return False
-        total_size += int(upload.size)
-    return total_size <= int(max_bytes)
-
-
-def _upload_type_allowed(content_type: str) -> bool:
-    allowed_types = getattr(settings, "INDIEWEB_MEDIA_ALLOWED_TYPES", DEFAULT_MICROPUB_MEDIA_ALLOWED_TYPES)
-    if allowed_types is None:
-        return True
-    return content_type in {_canonical_upload_content_type(str(allowed_type)) for allowed_type in allowed_types}
-
-
-def _sniff_upload_content_type(upload: UploadedFile) -> str | None:
-    try:
-        position = upload.tell()
-    except (AttributeError, OSError):
-        position = None
-    try:
-        upload.seek(0)
-        # filetype inspects up to the first 261 bytes for supported signatures.
-        kind = filetype.guess(upload.read(261))
-    except (AttributeError, OSError):
-        return None
-    finally:
-        try:
-            upload.seek(0 if position is None else position)
-        except (AttributeError, OSError):
-            pass
-    if kind is None:
-        return None
-    return _canonical_upload_content_type(kind.mime)
-
-
-def _validate_micropub_media_upload(upload: UploadedFile) -> _ValidatedMicropubMediaUpload:
-    """Validate a Micropub media upload before storage."""
-    if not _upload_size_allowed(upload):
-        raise _MicropubMediaUploadError(413)
-    sniffed_content_type = _sniff_upload_content_type(upload)
-    declared_content_type = _canonical_upload_content_type(upload.content_type)
-    if not sniffed_content_type or not declared_content_type:
-        raise _MicropubMediaUploadError(415)
-    if sniffed_content_type not in MICROPUB_MEDIA_CONTAINER_SNIFFED_TYPES.get(
-        declared_content_type, (declared_content_type,)
-    ):
-        raise _MicropubMediaUploadError(415)
-    if declared_content_type not in MICROPUB_MEDIA_TYPE_EXTENSIONS:
-        raise _MicropubMediaUploadError(415)
-    submitted_suffix = PurePath(upload.name or "").suffix.lower()
-    if submitted_suffix and submitted_suffix not in MICROPUB_MEDIA_TYPE_EXTENSIONS[declared_content_type]:
-        raise _MicropubMediaUploadError(415)
-    if not _upload_type_allowed(declared_content_type):
-        raise _MicropubMediaUploadError(415)
-    return _ValidatedMicropubMediaUpload(
-        upload=upload,
-        content_type=declared_content_type,
-        suffix=MICROPUB_MEDIA_TYPE_PREFERRED_SUFFIX[declared_content_type],
-    )
-
-
-def _snapshot_micropub_media_upload(upload: UploadedFile, stack: ExitStack, remaining: int | None) -> UploadedFile:
-    """Copy once with actual-byte limits; sniffing and storage share this owned file."""
-    per_file = getattr(settings, "INDIEWEB_MEDIA_MAX_UPLOAD_BYTES", DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_BYTES)
-    limits = [int(value) for value in (per_file, remaining) if value is not None]
-    limit = min(limits) if limits else None
-    snapshot = stack.enter_context(
-        SpooledTemporaryFile(max_size=1024 * 1024, mode="w+b", dir=settings.FILE_UPLOAD_TEMP_DIR)
-    )
-    upload.seek(0)
-    size = 0
-    while True:
-        read_size = 64 * 1024 if limit is None else min(64 * 1024, limit - size + 1)
-        chunk = upload.read(read_size)
-        if not chunk:
-            break
-        size += len(chunk)
-        if limit is not None and size > limit:
-            raise _MicropubMediaUploadError(413)
-        if snapshot.write(chunk) != len(chunk):
-            raise OSError("Incomplete write to Micropub media upload spool")
-    snapshot.seek(0)
-    return UploadedFile(file=snapshot, name=upload.name, content_type=upload.content_type, size=size)
-
-
-def _sanitize_micropub_media_upload(validated_upload: _ValidatedMicropubMediaUpload) -> _ValidatedMicropubMediaUpload:
-    """Return the upload as ``INDIEWEB_MEDIA_SANITIZER`` wants it stored; any failure stores nothing."""
-    sanitizer_path = getattr(settings, "INDIEWEB_MEDIA_SANITIZER", None)
-    if not sanitizer_path:
-        return validated_upload
-    upload = validated_upload.upload
-    try:
-        sanitized = import_string(sanitizer_path)(upload)
-    except ValueError as exc:
-        logger.warning("INDIEWEB_MEDIA_SANITIZER refused a Micropub media upload")
-        raise _MicropubMediaUploadError(415) from exc
-    if not isinstance(sanitized, File):
-        raise TypeError("INDIEWEB_MEDIA_SANITIZER must return a File")
-    if sanitized is not upload:
-        # Storage backends read the media type from the file they are given.
-        sanitized = UploadedFile(
-            file=sanitized, name=upload.name, content_type=upload.content_type, size=sanitized.size
-        )
-    sanitized.seek(0)
-    return replace(validated_upload, upload=sanitized)
-
-
-def _validate_micropub_media_uploads(
-    uploads: list[UploadedFile], stack: ExitStack
-) -> list[_ValidatedMicropubMediaUpload]:
-    if not _upload_count_allowed(uploads) or not _upload_total_size_allowed(uploads):
-        raise _MicropubMediaUploadError(413)
-    total_limit = getattr(
-        settings, "INDIEWEB_MEDIA_MAX_UPLOAD_TOTAL_BYTES", DEFAULT_MICROPUB_MEDIA_MAX_UPLOAD_TOTAL_BYTES
-    )
-    remaining = None if total_limit is None else int(total_limit)
-    validated = []
-    for upload in uploads:
-        if not _upload_size_allowed(upload):
-            raise _MicropubMediaUploadError(413)
-        snapshot = _snapshot_micropub_media_upload(upload, stack, remaining)
-        if remaining is not None:
-            remaining -= snapshot.size or 0
-        validated.append(_sanitize_micropub_media_upload(_validate_micropub_media_upload(snapshot)))
-    return validated
-
-
-def _save_micropub_media_upload(validated_upload: _ValidatedMicropubMediaUpload, owned_names: list[str]) -> str:
-    """Store a Micropub media upload and return the stored name."""
-    requested_name = _micropub_media_storage_name(validated_upload.suffix)
-    # A collision is not ours to compensate. Storage must not overwrite keys.
-    if default_storage.exists(requested_name):
-        raise _MicropubMediaUploadError(500)
-    owned_names.append(requested_name)
-    try:
-        stored_name = default_storage.save(requested_name, validated_upload.upload)
-        if stored_name != requested_name:
-            # Storage chose another key because the requested one became
-            # occupied after the check: that object belongs to another writer.
-            owned_names.remove(requested_name)
-            owned_names.append(stored_name)
-        return stored_name
-    except OSError as exc:
-        logger.error("Unexpected error storing Micropub media upload", exc_info=exc_info_without_messages())
-        raise _MicropubMediaUploadError(500) from exc
-
-
-def _cleanup_micropub_media_uploads(stored_names: list[str]) -> None:
-    """Best-effort compensation for storage objects owned by this request."""
-    for stored_name in stored_names:
-        try:
-            default_storage.delete(stored_name)
-        except Exception:
-            logger.error(
-                "Failed to clean up owned Micropub media upload",
-                exc_info=exc_info_without_messages(),
-            )
-
-
-def _store_micropub_media_upload(request: HttpRequest, upload: UploadedFile) -> str:
-    """Validate and publish one upload using the shared ownership boundary."""
-    return _store_micropub_media_uploads(request, [upload])[0]
-
-
-def _store_micropub_media_uploads(
-    request: HttpRequest,
-    uploads: list[UploadedFile],
-    *,
-    owned_names: list[str] | None = None,
-) -> list[str]:
-    """Own newly stored files until every URL is ready, then transfer ownership."""
-    stored_names: list[str] = []
-    cleanup_names: list[str] = []
-    with ExitStack() as stack:
-        try:
-            validated_uploads = _validate_micropub_media_uploads(uploads, stack)
-            for validated_upload in validated_uploads:
-                stored_names.append(_save_micropub_media_upload(validated_upload, cleanup_names))
-            urls = [_absolute_storage_url(request, stored_name) for stored_name in stored_names]
-            if owned_names is not None:
-                owned_names.extend(stored_names)
-            return urls
-        except Exception as exc:
-            _cleanup_micropub_media_uploads(cleanup_names)
-            if isinstance(exc, _MicropubMediaUploadError):
-                raise
-            logger.error("Unexpected error publishing Micropub media upload", exc_info=exc_info_without_messages())
-            raise _MicropubMediaUploadError(500) from exc
-
-
-def _micropub_media_upload_error_response(exc: _MicropubMediaUploadError) -> HttpResponse:
+def _micropub_media_upload_error_response(exc: MicropubMediaUploadError) -> HttpResponse:
     if exc.status_code in {413, 415}:
         return HttpResponse("invalid_request", status=exc.status_code)
     return HttpResponse(status=exc.status_code)
@@ -1864,173 +1441,37 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
     cors_allowed_methods = ("GET", "POST")
 
     @staticmethod
-    def _normalized_property_name(name: str) -> str:
-        """Return the Micropub property name represented by a submitted field name."""
-        if name.endswith("[]"):
-            return name[:-2]
-        return name
-
-    @classmethod
-    def _has_server_managed_property(cls, property_names: object) -> bool:
-        """Return whether submitted property names include view/server-owned properties."""
-        if not isinstance(property_names, dict | list | tuple | set):
-            return False
-        deny_list = _configured_server_managed_properties()
-        return any(
-            isinstance(name, str) and cls._normalized_property_name(name).lower() in deny_list
-            for name in property_names
-        )
-
-    def _form_create_has_server_managed_property(self, request: HttpRequest) -> bool:
-        """Return whether raw form fields include server-managed create properties."""
-        return self._has_server_managed_property(request.POST)
-
-    def _properties_have_server_managed_property(self, properties: dict[str, Any]) -> bool:
-        """Return whether parsed create properties include server-managed properties."""
-        return self._has_server_managed_property(properties)
-
-    def _create_server_managed_property_error(self, request: HttpRequest) -> HttpResponse | None:
-        """Reject raw form creates that submit server-managed properties before parsing side effects."""
-        if _request_content_type(request) != "application/json" and self._form_create_has_server_managed_property(
-            request
-        ):
-            return self._invalid_request()
-        return None
-
-    def _parse_json_request(self, request: HttpRequest) -> dict[str, Any]:
-        """Parse JSON formatted Micropub request.
-
-        Raises ``_MicropubInvalidProperties`` when a microformats2 JSON body
-        carries a ``properties`` value that is not an object, or when
-        ``properties`` comes without a ``type`` array: a handler would save
-        such a body as an empty post.
-        """
-        data = _load_micropub_json_object(request)
-        if not isinstance(data, dict):
-            return {}
-        # Convert JSON format to normalized properties format
-        if "type" in data and isinstance(data["type"], list):
-            # Already in microformats2 JSON format
-            properties = data.get("properties", {})
-            if not isinstance(properties, dict):
-                raise _MicropubInvalidProperties("Micropub JSON properties must be an object")
-            return properties
-        if "properties" in data:
-            raise _MicropubInvalidProperties("Micropub JSON type must be an array")
-        # Convert simple JSON to properties format
-        properties = {}
-        for key, value in data.items():
-            if key not in ["access_token", "h", "action", "url"]:
-                properties[key] = [value] if not isinstance(value, list) else value
-        return properties
-
-    def _parse_form_property(self, request: HttpRequest, property_name: str, is_list: bool = False) -> dict[str, Any]:
-        """Parse a single property from form data."""
-        properties = {}
-        if is_list:
-            if f"{property_name}[]" in request.POST:
-                properties[property_name] = request.POST.getlist(f"{property_name}[]")
-        else:
-            if property_name in request.POST:
-                value = request.POST.get(property_name, "")
-                if property_name == "category" and "," in value:
-                    # Handle comma-separated categories
-                    properties[property_name] = [c.strip() for c in value.split(",") if c.strip()]
-                elif value:  # Only add non-empty values
-                    properties[property_name] = [value]
-        return properties
-
-    @staticmethod
-    def _parse_form_publication_property(request: HttpRequest, name: str) -> dict[str, Any]:
-        """Parse ``post-status`` or ``visibility``, refusing two different values for one post."""
-        submitted = [*request.POST.getlist(name), *request.POST.getlist(f"{name}[]")]
-        values = list(dict.fromkeys(value for value in submitted if value))
-        if len(values) > 1:
-            raise _MicropubUnsupportedPublication(f"{name} must have one value")
-        return {name: values} if values else {}
-
-    @staticmethod
     def _check_publication_properties(properties: dict[str, Any]) -> None:
-        """Raise ``_MicropubUnsupportedPublication`` for a value the handler does not declare as supported."""
-        submitted = [name for name in MICROPUB_PUBLICATION_PROPERTIES if name in properties]
-        if not submitted:
-            return
-        handler = get_micropub_handler()
-        for name in submitted:
-            supported = getattr(handler, MICROPUB_PUBLICATION_PROPERTIES[name], None)
-            if supported is None:
-                continue
-            values = properties[name]
-            if not isinstance(values, list) or len(values) > 1:
-                raise _MicropubUnsupportedPublication(f"{name} must be an array with one value")
-            if any(not isinstance(value, str) or value not in supported for value in values):
-                raise _MicropubUnsupportedPublication(
-                    f"The {name} value is not supported, nothing was saved. Supported: {', '.join(sorted(supported))}"
-                )
+        """Raise ``MicropubUnsupportedPublication`` for a value the handler does not declare as supported."""
+        if not properties.keys().isdisjoint(MICROPUB_PUBLICATION_PROPERTIES):
+            check_publication_properties(properties, get_micropub_handler())
 
     @staticmethod
-    def _unsupported_publication_response(exc: _MicropubUnsupportedPublication) -> HttpResponse:
+    def _unsupported_publication_response(exc: MicropubUnsupportedPublication) -> HttpResponse:
         """Return the Micropub JSON error; its description names no submitted value."""
         return JsonResponse({"error": "invalid_request", "error_description": str(exc)}, status=400)
 
     def _parse_form_request(self, request: HttpRequest) -> dict[str, Any]:
-        """Parse form-encoded Micropub request.
-
-        Raises before anything is stored: ``_MicropubUnsupportedFileField`` when
-        a file arrives outside ``photo``, so a file is never dropped silently,
-        and ``_MicropubUnsupportedPublication`` for a ``post-status`` or
-        ``visibility`` the handler does not support.
-        """
-        if any(self._normalized_property_name(name) != "photo" for name in request.FILES):
-            raise _MicropubUnsupportedFileField("Micropub file uploads are only supported for photo")
-        properties = {}
-
-        # Simple properties (including category which can be comma-separated)
-        for prop in MICROPUB_FORM_CREATE_PROPERTIES:
-            properties.update(self._parse_form_property(request, prop))
-
-        # List properties (override if array format is used)
-        for prop in MICROPUB_FORM_CREATE_LIST_PROPERTIES:
-            list_props = self._parse_form_property(request, prop, is_list=True)
-            if list_props:
-                properties.update(list_props)
-
-        for prop in MICROPUB_PUBLICATION_PROPERTIES:
-            properties.update(self._parse_form_publication_property(request, prop))
+        """Parse a form-encoded or multipart create and store its photos once everything else is acceptable."""
+        properties = parse_form_properties(request)
         self._check_publication_properties(properties)
-
-        photo_uploads = [*request.FILES.getlist("photo"), *request.FILES.getlist("photo[]")]
-        for media_url in _store_micropub_media_uploads(
-            request, photo_uploads, owned_names=getattr(self, "_create_upload_names", None)
-        ):
-            photo_values = properties.setdefault("photo", [])
-            photo_values.append(media_url)
-
+        uploads = [*request.FILES.getlist("photo"), *request.FILES.getlist("photo[]")]
+        urls = store_uploads(request, uploads, owned_names=getattr(self, "_create_upload_names", None))
+        if urls:
+            properties.setdefault("photo", []).extend(urls)
         return properties
 
     def parse_request_data(self, request: HttpRequest) -> dict[str, Any]:
         """Parse Micropub data from either form-encoded or JSON request."""
-        if _request_content_type(request) == "application/json":
-            properties = self._parse_json_request(request)
+        if request_content_type(request) == "application/json":
+            properties = parse_json_properties(request)
             self._check_publication_properties(properties)
             # A handler would take the first character of a string for the value.
             if not all(isinstance(values, list) for values in properties.values()):
-                raise _MicropubInvalidProperties("Micropub JSON property values must be arrays")
+                raise MicropubInvalidProperties("Micropub JSON property values must be arrays")
             return properties
         else:
             return self._parse_form_request(request)
-
-    def _post_action(self, request: HttpRequest) -> str | None:
-        """Return the ``action`` value from a POST body, regardless of encoding."""
-        action = request.POST.get("action")
-        if action:
-            return action
-        payload = _load_micropub_json_object(request)
-        if isinstance(payload, dict):
-            value = payload.get("action")
-            if isinstance(value, str):
-                return value
-        return None
 
     def _required_scope(self, request: HttpRequest) -> str | None:
         """Return the Micropub scope required for this request.
@@ -2052,14 +1493,8 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
           (token-required, no scope gate)
         """
         if request.method == "POST":
-            action = self._post_action(request)
-            if action == "update":
-                return "update"
-            if action == "delete":
-                return "delete"
-            if action == "undelete":
-                return "undelete"
-            return "create"
+            action = submitted_action(request)
+            return action if action in MICROPUB_ENTRY_ACTIONS else "create"
         if request.method == "GET" and request.GET.get("q") == "source":
             return "update"
         return None
@@ -2079,7 +1514,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         """
         if (
             request.method == "POST"
-            and _request_content_type(request) == "multipart/form-data"
+            and request_content_type(request) == "multipart/form-data"
             and not self._create_scope_authorized()
         ):
             return False
@@ -2089,68 +1524,6 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         if required == "create":
             return self._create_scope_authorized()
         return self.authorized(self.token.client_id, self.token.scope, required)
-
-    def _reject_invalid_json(self, request: HttpRequest) -> HttpResponse | None:
-        """Reject a request with ``Content-Type: application/json`` whose body fails to parse.
-
-        Returns a ``400 invalid_request`` response when the body cannot be decoded as JSON
-        or does not decode to an object; otherwise ``None``. Called at the top of ``post()``
-        so that malformed JSON cannot fall through to the create path or the action handlers
-        and silently produce surprising behavior (e.g. an empty entry being created).
-
-        Delegates to ``_load_micropub_json_object`` for parsing, which catches
-        ``ValueError`` (including JSON syntax errors, invalid UTF-8 and integer digit limits),
-        ``AttributeError`` (defensive — ``request.body`` should always be bytes, but a
-        misbehaving middleware could substitute it), and ``RecursionError`` (raised by
-        ``json.loads`` on extremely deeply nested objects). All become
-        ``400 invalid_request`` rather than a ``500`` from the unhandled exception path.
-        """
-        payload = _load_micropub_json_object(request)
-        if payload is _MICROPUB_JSON_INVALID:
-            return self._invalid_request()
-        return None
-
-    def _action_payload(self, request: HttpRequest) -> dict[str, Any] | None:
-        """Return the parsed JSON body for an action POST, or ``None`` if it isn't JSON.
-
-        Used by ``action=update`` (which is JSON-only per Micropub §3.7) and as a fallback
-        for ``url`` extraction on JSON-bodied delete/undelete requests. The shared loader
-        ``_load_micropub_json_object`` caches the parsed body on the request and treats
-        malformed (including ``RecursionError``-laden) bodies as invalid, so this helper
-        returns ``None`` for any non-object payload.
-        """
-        payload = _load_micropub_json_object(request)
-        if isinstance(payload, dict):
-            return payload
-        return None
-
-    def _action_url(self, request: HttpRequest) -> str | None:
-        """Return the target ``url`` for an action POST, accepting form-encoded and JSON bodies."""
-        url = request.POST.get("url")
-        if url:
-            return url
-        payload = self._action_payload(request)
-        if payload is None:
-            return None
-        value = payload.get("url")
-        if isinstance(value, str) and value:
-            return value
-        return None
-
-    @staticmethod
-    def _normalized_host_port(netloc: str, scheme: str) -> tuple[str, int | None] | None:
-        return _normalized_micropub_host_port(netloc, scheme)
-
-    def _absolute_url_is_same_request_host(self, request: HttpRequest, url: str) -> bool:
-        return _micropub_absolute_url_is_same_request_host(request, url)
-
-    def _action_url_is_same_host(self, request: HttpRequest, url: str) -> bool:
-        """Return whether an action URL is local to the current request host."""
-        return _micropub_action_url_is_same_host(request, url)
-
-    def _invalid_request(self) -> HttpResponse:
-        """Return the standard 400 plain-text body the action handlers use for client errors."""
-        return HttpResponse("invalid_request", status=400)
 
     @staticmethod
     def _entry_handler_url(request: HttpRequest, handler: MicropubContentHandler, url: str) -> str:
@@ -2165,349 +1538,99 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             return urlsplit(url).path
         return url
 
-    def _action_response(self, request: HttpRequest, entry: MicropubEntry, submitted_url: str) -> HttpResponse:
-        """Build a success response for ``update``/``undelete``: 204, or 201+Location if URL changed."""
-        if entry.url == submitted_url:
-            return HttpResponse(status=204)
+    @staticmethod
+    def _created_response(request: HttpRequest, entry: MicropubEntry) -> HttpResponse:
+        """Return ``201 Created`` with the absolute URL of the entry as ``Location``."""
         response = HttpResponse(status=201)
-        if entry.url.startswith("http"):
-            response["Location"] = entry.url
-        else:
-            response["Location"] = request.build_absolute_uri(entry.url)
+        response["Location"] = entry.url if entry.url.startswith("http") else request.build_absolute_uri(entry.url)
         return response
-
-    @staticmethod
-    def _valid_property_map(value: Any) -> bool:
-        """Return whether ``value`` is a dict mapping property names to arrays of values (§3.4)."""
-        if not isinstance(value, dict):
-            return False
-        return all(isinstance(prop_values, list) for prop_values in value.values())
-
-    @staticmethod
-    def _valid_delete_value(value: Any) -> bool:
-        """Return whether a Micropub ``delete`` value is well-formed (§3.4).
-
-        A ``delete`` is either a list of property-name strings, or a dict mapping property
-        names to arrays of values to remove from those properties.
-        """
-        if isinstance(value, list):
-            return all(isinstance(name, str) for name in value)
-        if isinstance(value, dict):
-            return all(isinstance(prop_values, list) for prop_values in value.values())
-        return False
-
-    def _validate_update_operations(self, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """Validate and extract update operations from a JSON update payload per Micropub §3.4.
-
-        The spec requires that an update body include at least one of ``replace``, ``add``,
-        or ``delete``; that ``replace`` and ``add`` map property names to *arrays* of values;
-        and that ``delete`` is either a list of property names or a map of property names to
-        arrays of values to remove. Scalar values inside operations and an empty update body
-        are spec violations and must be rejected here rather than papered over by the
-        handler's normalization. Returns the operations dict on success, or ``None`` on any
-        validation failure.
-        """
-        updates: dict[str, Any] = {}
-        for key in ("replace", "add"):
-            if key not in payload:
-                continue
-            if not self._valid_property_map(payload[key]):
-                return None
-            updates[key] = payload[key]
-        if "delete" in payload:
-            if not self._valid_delete_value(payload["delete"]):
-                return None
-            updates["delete"] = payload["delete"]
-        if not updates:
-            return None
-        return updates
-
-    def _updates_have_server_managed_property(self, updates: dict[str, Any]) -> bool:
-        """Return whether update operations attempt to mutate server-managed properties."""
-        for key in ("replace", "add"):
-            operation = updates.get(key)
-            if isinstance(operation, dict) and self._has_server_managed_property(operation):
-                return True
-        delete = updates.get("delete")
-        if isinstance(delete, dict | list) and self._has_server_managed_property(delete):
-            return True
-        return False
-
-    def _valid_http_url(self, value: Any, request: HttpRequest) -> bool:
-        if not isinstance(value, str):
-            return False
-        # Reject userinfo before structural validation so a syntactically
-        # legal URL like ``https://user:pass@example.org/`` cannot leak
-        # credentials through a stored Micropub property. The same-host
-        # fallback also rejects userinfo for parity.
-        try:
-            parsed = urlparse(value)
-        except ValueError:
-            return False
-        if parsed.username is not None or parsed.password is not None:
-            return False
-        try:
-            MICROPUB_HTTP_URL_VALIDATOR(value)
-        except ValidationError:
-            return self._absolute_url_is_same_request_host(request, value)
-        return True
-
-    def _valid_photo_object(self, value: Any, request: HttpRequest) -> bool:
-        """Return whether ``value`` is a photo with alternative text: ``{"value": url, "alt": text}``."""
-        return (
-            isinstance(value, dict)
-            and set(value) <= {"value", "alt"}
-            and self._valid_http_url(value.get("value"), request)
-            and isinstance(value.get("alt", ""), str)
-        )
-
-    def _properties_have_invalid_url_property(self, request: HttpRequest, properties: dict[str, Any]) -> bool:
-        """Return whether URL-typed create properties contain non-HTTP(S) values."""
-        for property_name in MICROPUB_URL_CREATE_PROPERTIES:
-            if property_name not in properties:
-                continue
-            values = properties[property_name]
-            if not isinstance(values, list):
-                return True
-            if not values:
-                continue
-            for value in values:
-                if self._valid_http_url(value, request):
-                    continue
-                if property_name == "photo" and self._valid_photo_object(value, request):
-                    continue
-                return True
-        return False
-
-    def _updates_have_invalid_url_property(self, request: HttpRequest, updates: dict[str, Any]) -> bool:
-        """Return whether ``replace``/``add`` operations carry non-HTTP(S) URL-typed values.
-
-        ``delete`` is intentionally skipped: the values inside a delete map identify which
-        existing values to remove, not new content to persist, and the spec's per-property
-        URL validation does not apply to deletions.
-        """
-        for key in ("replace", "add"):
-            operation = updates.get(key)
-            if not isinstance(operation, dict):
-                continue
-            if self._properties_have_invalid_url_property(request, operation):
-                return True
-        return False
-
-    @staticmethod
-    def _sanitize_slug_value(value: Any) -> str | None:
-        if not isinstance(value, str):
-            return None
-        # Keep slug semantics handler-owned while removing path/control tricks:
-        # control characters and slashes are dropped, any run of dots collapses
-        # to one so no ``..`` survives, and leading dots and whitespace are
-        # stripped (trailing whitespace too).
-        cleaned = re.sub(r"[\x00-\x1f\x7f/\\]+", "", value)
-        cleaned = re.sub(r"\.{2,}", ".", cleaned)
-        cleaned = re.sub(r"^[\s.]+", "", cleaned).rstrip()
-        return cleaned or None
-
-    def _normalize_slug_property(self, properties: dict[str, Any]) -> bool:
-        """Sanitize ``mp-slug`` values in-place, omitting the property when all values empty out."""
-        if "mp-slug" not in properties:
-            return True
-        values = properties["mp-slug"]
-        if not isinstance(values, list):
-            return False
-        sanitized_values: list[str] = []
-        for value in values:
-            sanitized = self._sanitize_slug_value(value)
-            if sanitized is not None:
-                sanitized_values.append(sanitized)
-        if sanitized_values:
-            properties["mp-slug"] = sanitized_values
-        else:
-            properties.pop("mp-slug", None)
-        return True
 
     def _create_parse_error_response(
         self,
-        exc: _MicropubMediaUploadError
-        | _MicropubInvalidProperties
-        | _MicropubUnsupportedFileField
-        | _MicropubUnsupportedPublication,
+        exc: MicropubMediaUploadError
+        | MicropubInvalidProperties
+        | MicropubUnsupportedFileField
+        | MicropubUnsupportedPublication,
     ) -> HttpResponse:
         """Map a create-request parsing failure to its error response."""
-        if isinstance(exc, _MicropubMediaUploadError):
+        if isinstance(exc, MicropubMediaUploadError):
             return _micropub_media_upload_error_response(exc)
-        if isinstance(exc, _MicropubUnsupportedFileField):
+        if isinstance(exc, MicropubUnsupportedFileField):
             return HttpResponse("invalid_request: file uploads are only supported for photo", status=400)
-        if isinstance(exc, _MicropubUnsupportedPublication):
+        if isinstance(exc, MicropubUnsupportedPublication):
             return self._unsupported_publication_response(exc)
-        return self._invalid_request()
-
-    def _create_properties_valid(self, request: HttpRequest, properties: dict[str, Any]) -> bool:
-        if self._properties_have_server_managed_property(properties):
-            return False
-        if self._properties_have_invalid_url_property(request, properties):
-            return False
-        return self._normalize_slug_property(properties)
+        return _invalid_request()
 
     def _update_property_error(self, request: HttpRequest, updates: dict[str, Any]) -> HttpResponse | None:
         """Return the error for an update of server-managed, invalid or unsupported property values."""
-        if self._updates_have_server_managed_property(updates):
-            return self._invalid_request()
-        if self._updates_have_invalid_url_property(request, updates):
-            return self._invalid_request()
+        if updates_have_server_managed_property(updates) or updates_have_invalid_url_property(updates, request):
+            return _invalid_request()
         try:
             for operation in ("replace", "add"):
                 self._check_publication_properties(updates.get(operation, {}))
-        except _MicropubUnsupportedPublication as exc:
+        except MicropubUnsupportedPublication as exc:
             return self._unsupported_publication_response(exc)
         return None
 
-    def _handle_update(self, request: HttpRequest) -> HttpResponse:
-        """Dispatch ``action=update``. JSON-only; validates the body shape before forwarding.
+    def _post_action_response(self, request: HttpRequest) -> HttpResponse | None:
+        """Dispatch a Micropub action POST, or return ``None`` for create requests.
 
-        Returns ``500`` (not ``400``) for handler exceptions other than ``ValueError`` so a
-        database error or handler bug does not surface as a non-retryable client error.
+        ``update`` is JSON-only; ``delete`` and ``undelete`` accept form-encoded and JSON bodies.
         """
-        url = self._action_url(request)
-        if not url or not self._action_url_is_same_host(request, url):
-            return self._invalid_request()
+        action = submitted_action(request)
+        if action not in MICROPUB_ENTRY_ACTIONS:
+            return None
+        url = submitted_url(request)
+        if not url or not micropub_urls.action_url_is_local(request, url):
+            return _invalid_request()
         policy_response = _enforce_micropub_url_policy(url, "entry", request)
         if policy_response is not None:
             return policy_response
-        payload = self._action_payload(request)
-        if payload is None:
-            return self._invalid_request()
-        updates = self._validate_update_operations(payload)
+        if action == "update":
+            return self._handle_update(request, url)
+        if action == "delete":
+            return self._mutate_entry(
+                request, action, url, lambda handler, url: handler.delete_entry(url, self.token.owner)
+            )
+        return self._mutate_entry(
+            request, action, url, lambda handler, url: handler.undelete_entry(url, self.token.owner)
+        )
+
+    def _handle_update(self, request: HttpRequest, url: str) -> HttpResponse:
+        """Validate the operations of ``action=update`` before forwarding them."""
+        updates = update_operations(json_payload(request) or {})
         if updates is None:
-            return self._invalid_request()
+            return _invalid_request()
         property_error = self._update_property_error(request, updates)
         if property_error is not None:
             return property_error
+        return self._mutate_entry(
+            request,
+            "update",
+            url,
+            lambda handler, entry_url: handler.update_entry(entry_url, updates, self.token.owner),
+        )
+
+    def _mutate_entry(
+        self, request: HttpRequest, action: str, url: str, mutate: Callable[[MicropubContentHandler, str], Any]
+    ) -> HttpResponse:
+        """Run one handler mutation while the token still has the scope named like the action.
+
+        Answers ``204``, or ``201`` with the new ``Location`` when the entry
+        has another URL afterwards.
+        """
         handler = get_micropub_handler()
         url = self._entry_handler_url(request, handler, url)
         try:
-            authority_error = self.mutation_authority_error(request, "update")
+            authority_error = self.mutation_authority_error(request, action)
             if authority_error is not None:
                 return authority_error
-            entry = handler.update_entry(url, updates, self.token.owner)
-        except ValueError as exc:
-            _log_micropub_handler_error("update_entry", f"url={redact_url(url)!r}", exc)
-            return self._invalid_request()
+            entry = mutate(handler, url)
         except Exception as exc:
-            _log_micropub_handler_error("update_entry", f"url={redact_url(url)!r}", exc)
-            return HttpResponse(status=500)
-        return self._action_response(request, entry, url)
-
-    def _handle_delete(self, request: HttpRequest) -> HttpResponse:
-        """Dispatch ``action=delete``. Accepts form-encoded and JSON bodies; both need ``url``."""
-        url = self._action_url(request)
-        if not url or not self._action_url_is_same_host(request, url):
-            return self._invalid_request()
-        policy_response = _enforce_micropub_url_policy(url, "entry", request)
-        if policy_response is not None:
-            return policy_response
-        handler = get_micropub_handler()
-        url = self._entry_handler_url(request, handler, url)
-        try:
-            authority_error = self.mutation_authority_error(request, "delete")
-            if authority_error is not None:
-                return authority_error
-            handler.delete_entry(url, self.token.owner)
-        except ValueError as exc:
-            _log_micropub_handler_error("delete_entry", f"url={redact_url(url)!r}", exc)
-            return self._invalid_request()
-        except Exception as exc:
-            _log_micropub_handler_error("delete_entry", f"url={redact_url(url)!r}", exc)
-            return HttpResponse(status=500)
-        return HttpResponse(status=204)
-
-    def _handle_undelete(self, request: HttpRequest) -> HttpResponse:
-        """Dispatch ``action=undelete``. Accepts form-encoded and JSON bodies; both need ``url``."""
-        url = self._action_url(request)
-        if not url or not self._action_url_is_same_host(request, url):
-            return self._invalid_request()
-        policy_response = _enforce_micropub_url_policy(url, "entry", request)
-        if policy_response is not None:
-            return policy_response
-        handler = get_micropub_handler()
-        url = self._entry_handler_url(request, handler, url)
-        try:
-            authority_error = self.mutation_authority_error(request, "undelete")
-            if authority_error is not None:
-                return authority_error
-            entry = handler.undelete_entry(url, self.token.owner)
-        except ValueError as exc:
-            _log_micropub_handler_error("undelete_entry", f"url={redact_url(url)!r}", exc)
-            return self._invalid_request()
-        except Exception as exc:
-            _log_micropub_handler_error("undelete_entry", f"url={redact_url(url)!r}", exc)
-            return HttpResponse(status=500)
-        return self._action_response(request, entry, url)
-
-    def _post_action_response(self, request: HttpRequest) -> HttpResponse | None:
-        """Dispatch a Micropub action POST, or return ``None`` for create requests."""
-        action = self._post_action(request)
-        if action == "update":
-            return self._handle_update(request)
-        if action == "delete":
-            return self._handle_delete(request)
-        if action == "undelete":
-            return self._handle_undelete(request)
-        return None
-
-    @staticmethod
-    def _parse_optional_non_negative_int(value: str | None) -> int | None:
-        """Parse an optional non-negative ``int`` query value.
-
-        Returns ``None`` when the parameter is omitted, the parsed value when it is a
-        well-formed non-negative integer, and raises ``ValueError`` for malformed
-        input that the caller should reject with ``400 invalid_request``. Floats like
-        ``"1.5"`` and negative values like ``"-1"`` are treated as malformed protocol
-        input rather than silently coerced to ``0``.
-        """
-        if value is None:
-            return None
-        parsed = int(value)
-        if parsed < 0:
-            raise ValueError
-        return parsed
-
-    @staticmethod
-    def _query_filter_match(item: Any, needle: str) -> bool:
-        """Return whether a list item matches a case-insensitive substring filter.
-
-        Strings are matched directly; non-string items (typically dicts such as
-        ``{"uid": ..., "name": ...}``) are matched against a stable JSON
-        serialization so common fields are searchable without a per-shape policy.
-        """
-        if isinstance(item, str):
-            return needle in item.lower()
-        return needle in json.dumps(item, sort_keys=True).lower()
-
-    def _filtered_query_items(self, items: list[Any], request: HttpRequest) -> list[Any] | None:
-        """Apply ``filter``/``offset``/``limit`` to a list-valued query response.
-
-        Returns the filtered list, or ``None`` when ``limit``/``offset`` are malformed
-        so the caller can return ``400 invalid_request``. ``filter`` is a free-form
-        string that is compared case-insensitively as a substring; an empty value
-        matches every item. The order is filter → offset → limit, matching the
-        Indiekit reference and avoiding surprising interactions with ``offset``.
-        """
-        try:
-            limit = self._parse_optional_non_negative_int(request.GET.get("limit"))
-            offset = self._parse_optional_non_negative_int(request.GET.get("offset"))
-        except ValueError:
-            return None
-
-        filter_value = request.GET.get("filter")
-        result = list(items)
-        if filter_value:
-            needle = filter_value.lower()
-            result = [item for item in result if self._query_filter_match(item, needle)]
-        if isinstance(offset, int):
-            result = result[offset:]
-        if isinstance(limit, int):
-            result = result[:limit]
-        return result
+            return _micropub_handler_error(f"{action}_entry", f"url={redact_url(url)!r}", exc)
+        if action == "delete" or entry.url == url:
+            return HttpResponse(status=204)
+        return self._created_response(request, entry)
 
     def _micropub_config(self, request: HttpRequest) -> dict[str, Any]:
         """Return a copied handler config with view-owned defaults injected."""
@@ -2517,56 +1640,37 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             config["media-endpoint"] = request.build_absolute_uri(_reverse_request_namespace(request, "media"))
         return config
 
+    def _config_list(self, request: HttpRequest, config_key: str) -> list[Any]:
+        """Return a list-valued config property, empty when the handler omits it or returns another type."""
+        value = self._micropub_config(request).get(config_key, [])
+        return value if isinstance(value, list) else []
+
     def _handle_config_query(self, request: HttpRequest) -> HttpResponse:
         """Return the aggregate ``q=config`` response with media-endpoint and ``q`` advertisement."""
-        config = self._micropub_config(request)
-        config["q"] = list(SUPPORTED_MICROPUB_QUERIES)
-        return HttpResponse(json.dumps(config), content_type="application/json")
+        return _json_response({**self._micropub_config(request), "q": list(SUPPORTED_MICROPUB_QUERIES)})
 
     def _handle_list_config_query(self, request: HttpRequest, config_key: str) -> HttpResponse:
         """Return a list-valued config property under ``config_key`` with filter/limit/offset.
 
-        Used for ``q=category`` (``categories``) and ``q=channel`` (``channels``). When the
-        configured handler omits the key or returns a non-list value, the response is an
-        empty list rather than an error, matching the rest of the Micropub query surface.
+        Used for ``q=category`` (``categories``), ``q=channel`` (``channels``) and
+        ``q=post-types``, which ``post-type`` narrows before the list filters.
         """
-        config = self._micropub_config(request)
-        raw = config.get(config_key, [])
-        if not isinstance(raw, list):
-            raw = []
-        filtered = self._filtered_query_items(raw, request)
-        if filtered is None:
-            return self._invalid_request()
-        return HttpResponse(json.dumps({config_key: filtered}), content_type="application/json")
-
-    def _handle_post_types_query(self, request: HttpRequest) -> HttpResponse:
-        """Return the handler's ``post-types`` config list, narrowing by ``post-type`` before list filters."""
-        config = self._micropub_config(request)
-        raw = config.get("post-types", [])
-        if not isinstance(raw, list):
-            raw = []
-
+        items = self._config_list(request, config_key)
         post_type = request.GET.get("post-type")
-        if post_type:
-            raw = [item for item in raw if isinstance(item, dict) and item.get("type") == post_type]
-
-        filtered = self._filtered_query_items(raw, request)
+        if config_key == "post-types" and post_type:
+            items = [item for item in items if isinstance(item, dict) and item.get("type") == post_type]
+        filtered = filtered_query_items(items, request)
         if filtered is None:
-            return self._invalid_request()
-        return HttpResponse(json.dumps({"post-types": filtered}), content_type="application/json")
+            return _invalid_request()
+        return _json_response({config_key: filtered})
 
     def _handle_media_endpoint_query(self, request: HttpRequest) -> HttpResponse:
         """Return the effective media endpoint as a direct config subquery."""
-        config = self._micropub_config(request)
-        return HttpResponse(json.dumps({"media-endpoint": config["media-endpoint"]}), content_type="application/json")
+        return _json_response({"media-endpoint": self._micropub_config(request)["media-endpoint"]})
 
     def _handle_syndicate_to_query(self, request: HttpRequest) -> HttpResponse:
         """Return configured Micropub syndication targets as a direct config query."""
-        config = self._micropub_config(request)
-        raw = config.get("syndicate-to", [])
-        if not isinstance(raw, list):
-            raw = []
-        return HttpResponse(json.dumps({"syndicate-to": raw}), content_type="application/json")
+        return _json_response({"syndicate-to": self._config_list(request, "syndicate-to")})
 
     def _handle_source_query(self, request: HttpRequest) -> HttpResponse:
         """Dispatch ``GET ?q=source`` using the configured content handler."""
@@ -2576,7 +1680,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
 
         url = request.GET.get("url")
         if not url:
-            return self._invalid_request()
+            return _invalid_request()
 
         policy_response = _enforce_micropub_url_policy(url, "entry", request)
         if policy_response is not None:
@@ -2588,11 +1692,10 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         try:
             entry = handler.get_entry(self._entry_handler_url(request, handler, url), self.token.owner)
         except Exception as exc:
-            _log_micropub_handler_error("get_entry", f"url={redact_url(url)!r}", exc)
-            return self._invalid_request() if isinstance(exc, ValueError) else HttpResponse(status=500)
+            return _micropub_handler_error("get_entry", f"url={redact_url(url)!r}", exc)
         if entry is None:
             logger.warning(f"get_entry did not find url={redact_url(url)!r}")
-            return self._invalid_request()
+            return _invalid_request()
 
         requested_properties = request.GET.getlist("properties[]")
         if requested_properties:
@@ -2605,7 +1708,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             body: dict[str, Any] = {"properties": properties}
         else:
             body = {"type": entry.type, "properties": entry.properties}
-        return HttpResponse(json.dumps(body), content_type="application/json")
+        return _json_response(body)
 
     @staticmethod
     def _source_list_item(entry: MicropubEntry) -> dict[str, Any]:
@@ -2617,9 +1720,9 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
     def _handle_source_list_query(self, request: HttpRequest, handler: MicropubContentHandler) -> HttpResponse:
         """Dispatch ``GET ?q=source`` without ``url`` into the optional list hook."""
         try:
-            effective_limit, effective_offset = _micropub_query_page(request)
+            effective_limit, effective_offset = query_page(request)
         except ValueError:
-            return self._invalid_request()
+            return _invalid_request()
 
         authority_error = self.mutation_authority_error(request, "update")
         if authority_error is not None:
@@ -2632,36 +1735,31 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
                 filter=request.GET.get("filter") or None,
             )
         except Exception as exc:
-            _log_micropub_handler_error(
+            return _micropub_handler_error(
                 "list_entries",
                 "source list query "
                 f"limit={effective_limit!r} offset={effective_offset!r} "
                 f"filter={redact_text(request.GET.get('filter') or '')!r}",
                 exc,
             )
-            return self._invalid_request() if isinstance(exc, ValueError) else HttpResponse(status=500)
 
         if result is None:
-            return HttpResponse("not_implemented", status=501)
+            return _not_implemented()
 
-        body: dict[str, Any] = {
-            "items": [self._source_list_item(entry) for entry in result.entries[:effective_limit]],
-            "paging": {
-                "limit": effective_limit,
-                "offset": effective_offset,
-            },
-        }
-        if result.total is not None:
-            body["paging"]["total"] = result.total
-        return HttpResponse(json.dumps(body), content_type="application/json")
+        return _paged_response(
+            [self._source_list_item(entry) for entry in result.entries[:effective_limit]],
+            limit=effective_limit,
+            offset=effective_offset,
+            total=result.total,
+        )
 
     def post(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
         """Handle POST requests to create or modify content."""
         self.request = request
 
-        json_error = self._reject_invalid_json(request)
-        if json_error is not None:
-            return json_error
+        # Malformed JSON must not reach the create path as an empty post.
+        if has_malformed_json(request):
+            return _invalid_request()
 
         if not self._scope_authorized(request):
             return HttpResponse("authorization error", status=403)
@@ -2670,9 +1768,9 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         if action_response is not None:
             return action_response
 
-        create_property_error = self._create_server_managed_property_error(request)
-        if create_property_error is not None:
-            return create_property_error
+        # Form field names are refused before parsing can store an upload.
+        if request_content_type(request) != "application/json" and has_server_managed_property(request.POST):
+            return _invalid_request()
 
         return self._handle_create(request)
 
@@ -2685,14 +1783,18 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             try:
                 properties = self.parse_request_data(request)
             except (
-                _MicropubMediaUploadError,
-                _MicropubInvalidProperties,
-                _MicropubUnsupportedFileField,
-                _MicropubUnsupportedPublication,
+                MicropubMediaUploadError,
+                MicropubInvalidProperties,
+                MicropubUnsupportedFileField,
+                MicropubUnsupportedPublication,
             ) as exc:
                 return self._create_parse_error_response(exc)
-            if not self._create_properties_valid(request, properties):
-                return self._invalid_request()
+            if (
+                has_server_managed_property(properties)
+                or has_invalid_url_property(properties, request)
+                or not normalize_slug_property(properties)
+            ):
+                return _invalid_request()
 
             # Get the content handler and create entry
             handler = get_micropub_handler()
@@ -2703,27 +1805,14 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
 
             try:
                 entry = handler.create_entry(properties, self.token.owner)
-            except ValueError as exc:
-                _log_micropub_handler_error("create_entry", "request", exc)
-                return self._invalid_request()
             except Exception as exc:
-                _log_micropub_handler_error("create_entry", "request", exc)
-                return HttpResponse(status=500)
+                return _micropub_handler_error("create_entry", "request", exc)
             entry_created = True
         finally:
             if not entry_created:
-                _cleanup_micropub_media_uploads(self._create_upload_names)
+                delete_stored_uploads(self._create_upload_names)
 
-        # Return 201 Created with Location header
-        response = HttpResponse(status=201)
-        # Build full URL - check if entry.url is already absolute
-        if entry.url.startswith("http"):
-            response["Location"] = entry.url
-        else:
-            # Build absolute URL from request
-            response["Location"] = request.build_absolute_uri(entry.url)
-
-        return response
+        return self._created_response(request, entry)
 
     def get(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
         """Handle GET requests for queries and configuration."""
@@ -2745,7 +1834,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         elif q == "media-endpoint":
             return self._handle_media_endpoint_query(request)
         elif q == "post-types":
-            return self._handle_post_types_query(request)
+            return self._handle_list_config_query(request, "post-types")
         else:
             # Default response with user's me URL
             params = {"me": self.token.me}
@@ -2770,12 +1859,6 @@ class MicropubMediaView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMix
         """Require the conventional Micropub ``media`` scope for all media operations."""
         return self.authorized(self.token.client_id, self.token.scope, MICROPUB_MEDIA_SCOPE)
 
-    def _invalid_request(self) -> HttpResponse:
-        return HttpResponse("invalid_request", status=400)
-
-    def _not_implemented(self) -> HttpResponse:
-        return HttpResponse("not_implemented", status=501)
-
     @staticmethod
     def _media_item_body(item: MicropubMediaItem) -> dict[str, Any]:
         properties = dict(item.properties)
@@ -2786,67 +1869,35 @@ class MicropubMediaView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMix
     def _handler_overrides(handler: MicropubContentHandler, method_name: str) -> bool:
         return getattr(type(handler), method_name) is not getattr(MicropubContentHandler, method_name)
 
-    def _delete_action(self, request: HttpRequest) -> str | None:
-        action = request.POST.get("action")
-        if action:
-            return action
-        if _request_content_type(request) == "application/json":
-            payload = self._json_payload(request)
-            if payload is None:
-                return None
-            value = payload.get("action")
-            if isinstance(value, str):
-                return value
-        return None
-
-    def _json_payload(self, request: HttpRequest) -> dict[str, Any] | None:
-        payload = _load_micropub_json_object(request)
-        if isinstance(payload, dict):
-            return payload
-        return None
-
-    def _delete_url(self, request: HttpRequest) -> str | None:
-        url = request.POST.get("url")
-        if url:
-            return url
-        payload = self._json_payload(request)
-        if payload is None:
-            return None
-        value = payload.get("url")
-        if isinstance(value, str) and value:
-            return value
-        return None
-
     def _handle_source_by_url_query(self, request: HttpRequest, handler: MicropubContentHandler) -> HttpResponse:
         url = request.GET.get("url")
         if not url:
-            return self._invalid_request()
+            return _invalid_request()
         policy_response = _enforce_micropub_url_policy(url, "media", request)
         if policy_response is not None:
             return policy_response
         if not self._handler_overrides(handler, "get_media"):
-            return self._not_implemented()
+            return _not_implemented()
         authority_error = self.mutation_authority_error(request, MICROPUB_MEDIA_SCOPE)
         if authority_error is not None:
             return authority_error
         try:
             item = handler.get_media(url, self.token.owner)
         except Exception as exc:
-            _log_micropub_handler_error("get_media", f"url={redact_url(url)!r}", exc)
-            return self._invalid_request() if isinstance(exc, ValueError) else HttpResponse(status=500)
+            return _micropub_handler_error("get_media", f"url={redact_url(url)!r}", exc)
         if item is None:
             logger.warning(f"get_media did not find url={redact_url(url)!r}")
-            return self._invalid_request()
-        return HttpResponse(json.dumps(self._media_item_body(item)), content_type="application/json")
+            return _invalid_request()
+        return _json_response(self._media_item_body(item))
 
     def _handle_source_list_query(self, request: HttpRequest, handler: MicropubContentHandler) -> HttpResponse:
         if not self._handler_overrides(handler, "list_media"):
-            return self._not_implemented()
+            return _not_implemented()
 
         try:
-            limit, effective_offset = _micropub_query_page(request)
+            limit, effective_offset = query_page(request)
         except ValueError:
-            return self._invalid_request()
+            return _invalid_request()
 
         authority_error = self.mutation_authority_error(request, MICROPUB_MEDIA_SCOPE)
         if authority_error is not None:
@@ -2859,28 +1910,23 @@ class MicropubMediaView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMix
                 filter=request.GET.get("filter") or None,
             )
         except Exception as exc:
-            _log_micropub_handler_error(
+            return _micropub_handler_error(
                 "list_media",
                 "source list query "
                 f"limit={limit!r} offset={effective_offset!r} "
                 f"filter={redact_text(request.GET.get('filter') or '')!r}",
                 exc,
             )
-            return self._invalid_request() if isinstance(exc, ValueError) else HttpResponse(status=500)
 
         if result is None:
-            return self._not_implemented()
+            return _not_implemented()
 
-        body: dict[str, Any] = {
-            "items": [self._media_item_body(item) for item in result.items[:limit]],
-            "paging": {
-                "limit": limit,
-                "offset": effective_offset,
-            },
-        }
-        if result.total is not None:
-            body["paging"]["total"] = result.total
-        return HttpResponse(json.dumps(body), content_type="application/json")
+        return _paged_response(
+            [self._media_item_body(item) for item in result.items[:limit]],
+            limit=limit,
+            offset=effective_offset,
+            total=result.total,
+        )
 
     def _handle_source_query(self, request: HttpRequest) -> HttpResponse:
         handler = get_micropub_handler()
@@ -2889,9 +1935,9 @@ class MicropubMediaView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMix
         return self._handle_source_list_query(request, handler)
 
     def _handle_delete(self, request: HttpRequest) -> HttpResponse:
-        url = self._delete_url(request)
-        if not url or not _micropub_action_url_is_same_host(request, url):
-            return self._invalid_request()
+        url = submitted_url(request)
+        if not url or not micropub_urls.action_url_is_local(request, url):
+            return _invalid_request()
 
         policy_response = _enforce_micropub_url_policy(url, "media", request)
         if policy_response is not None:
@@ -2899,19 +1945,18 @@ class MicropubMediaView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMix
 
         handler = get_micropub_handler()
         if not self._handler_overrides(handler, "delete_media"):
-            return self._not_implemented()
+            return _not_implemented()
         authority_error = self.mutation_authority_error(request, "media")
         if authority_error is not None:
             return authority_error
         try:
             deleted = handler.delete_media(url, self.token.owner)
         except Exception as exc:
-            _log_micropub_handler_error("delete_media", f"url={redact_url(url)!r}", exc)
-            return self._invalid_request() if isinstance(exc, ValueError) else HttpResponse(status=500)
+            return _micropub_handler_error("delete_media", f"url={redact_url(url)!r}", exc)
 
         if deleted is not True:
             logger.warning(f"delete_media did not delete url={redact_url(url)!r}")
-            return self._invalid_request()
+            return _invalid_request()
         return HttpResponse(status=204)
 
     def get(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
@@ -2920,31 +1965,31 @@ class MicropubMediaView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMix
 
         q = request.GET.get("q")
         if not q:
-            return self._invalid_request()
+            return _invalid_request()
         if q != "source":
-            return self._not_implemented()
+            return _not_implemented()
         return self._handle_source_query(request)
 
     def post(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:
         if not self._scope_authorized():
             return HttpResponse("authorization error", status=403)
 
-        if self._delete_action(request) == "delete":
+        if submitted_action(request) == "delete":
             return self._handle_delete(request)
 
-        if _request_content_type(request) != "multipart/form-data" or "file" not in request.FILES:
-            return self._invalid_request()
+        if request_content_type(request) != "multipart/form-data" or "file" not in request.FILES:
+            return _invalid_request()
 
         uploads = cast("list[UploadedFile]", request.FILES.getlist("file"))
         if len(uploads) != 1:
-            return _micropub_media_upload_error_response(_MicropubMediaUploadError(413))
+            return _micropub_media_upload_error_response(MicropubMediaUploadError(413))
         upload = uploads[0]
         authority_error = self.mutation_authority_error(request, "media")
         if authority_error is not None:
             return authority_error
         try:
-            location = _store_micropub_media_upload(request, upload)
-        except _MicropubMediaUploadError as exc:
+            location = store_upload(request, upload)
+        except MicropubMediaUploadError as exc:
             return _micropub_media_upload_error_response(exc)
 
         response = HttpResponse(status=201)

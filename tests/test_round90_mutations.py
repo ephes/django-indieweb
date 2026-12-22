@@ -13,7 +13,7 @@ from django.test import Client
 from django.urls import reverse
 from django.utils import timezone
 
-from indieweb import views
+from indieweb import micropub_media, views
 from indieweb.handlers import MicropubEntry
 from indieweb.models import Token
 
@@ -24,8 +24,8 @@ def test_partial_save_compensates_requested_and_previous_alternate(error, monkey
     diagnostic = "secret-token /private/storage/path"
     objects = {"unrelated": b"keep"}
     requested = iter(["owned-one.jpg", "owned-two.jpg"])
-    monkeypatch.setattr(views, "_micropub_media_storage_name", lambda suffix: next(requested))
-    monkeypatch.setattr(views.default_storage, "exists", lambda name: name in objects)
+    monkeypatch.setattr(micropub_media, "_storage_name", lambda suffix: next(requested))
+    monkeypatch.setattr(micropub_media.default_storage, "exists", lambda name: name in objects)
 
     def save(name, upload):
         if name == "owned-one.jpg":
@@ -34,11 +34,11 @@ def test_partial_save_compensates_requested_and_previous_alternate(error, monkey
         objects[name] = b"partial"
         raise error(diagnostic)
 
-    monkeypatch.setattr(views.default_storage, "save", save)
-    monkeypatch.setattr(views.default_storage, "delete", lambda name: objects.pop(name, None))
+    monkeypatch.setattr(micropub_media.default_storage, "save", save)
+    monkeypatch.setattr(micropub_media.default_storage, "delete", lambda name: objects.pop(name, None))
     uploads = [SimpleUploadedFile("photo.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00", "image/jpeg") for _ in range(2)]
-    with pytest.raises(views._MicropubMediaUploadError) as exc:
-        views._store_micropub_media_uploads(rf.post("/"), uploads)
+    with pytest.raises(micropub_media.MicropubMediaUploadError) as exc:
+        micropub_media.store_uploads(rf.post("/"), uploads)
     assert exc.value.status_code == 500
     assert objects == {"unrelated": b"keep"}
     assert "secret-token" not in caplog.text and "/private/storage/path" not in caplog.text
@@ -48,8 +48,8 @@ def test_partial_save_compensates_requested_and_previous_alternate(error, monkey
 def test_requested_key_taken_during_save_is_not_owned(monkeypatch, rf):
     objects = {}
     requested = iter(["owned-one.jpg", "owned-two.jpg"])
-    monkeypatch.setattr(views, "_micropub_media_storage_name", lambda suffix: next(requested))
-    monkeypatch.setattr(views.default_storage, "exists", lambda name: name in objects)
+    monkeypatch.setattr(micropub_media, "_storage_name", lambda suffix: next(requested))
+    monkeypatch.setattr(micropub_media.default_storage, "exists", lambda name: name in objects)
 
     def save(name, upload):
         if name == "owned-one.jpg":
@@ -58,24 +58,24 @@ def test_requested_key_taken_during_save_is_not_owned(monkeypatch, rf):
             return "alternate.jpg"
         raise OSError("storage failed")
 
-    monkeypatch.setattr(views.default_storage, "save", save)
-    monkeypatch.setattr(views.default_storage, "delete", lambda name: objects.pop(name, None))
+    monkeypatch.setattr(micropub_media.default_storage, "save", save)
+    monkeypatch.setattr(micropub_media.default_storage, "delete", lambda name: objects.pop(name, None))
     uploads = [SimpleUploadedFile("photo.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00", "image/jpeg") for _ in range(2)]
-    with pytest.raises(views._MicropubMediaUploadError):
-        views._store_micropub_media_uploads(rf.post("/"), uploads)
+    with pytest.raises(micropub_media.MicropubMediaUploadError):
+        micropub_media.store_uploads(rf.post("/"), uploads)
     assert objects == {"owned-one.jpg": b"other writer"}
 
 
 @pytest.mark.django_db
 def test_preexisting_requested_name_is_never_owned(monkeypatch, rf):
-    monkeypatch.setattr(views, "_micropub_media_storage_name", lambda suffix: "existing.jpg")
-    monkeypatch.setattr(views.default_storage, "exists", lambda name: True)
+    monkeypatch.setattr(micropub_media, "_storage_name", lambda suffix: "existing.jpg")
+    monkeypatch.setattr(micropub_media.default_storage, "exists", lambda name: True)
     save, delete = Mock(), Mock()
-    monkeypatch.setattr(views.default_storage, "save", save)
-    monkeypatch.setattr(views.default_storage, "delete", delete)
+    monkeypatch.setattr(micropub_media.default_storage, "save", save)
+    monkeypatch.setattr(micropub_media.default_storage, "delete", delete)
     upload = SimpleUploadedFile("photo.jpg", b"\xff\xd8\xff\xe0\x00\x10JFIF\x00", "image/jpeg")
-    with pytest.raises(views._MicropubMediaUploadError):
-        views._store_micropub_media_uploads(rf.post("/"), [upload])
+    with pytest.raises(micropub_media.MicropubMediaUploadError):
+        micropub_media.store_uploads(rf.post("/"), [upload])
     save.assert_not_called()
     delete.assert_not_called()
 

@@ -6,8 +6,8 @@ import pytest
 from django.contrib.auth.models import User
 from django.urls import reverse
 
+from indieweb.micropub_requests import json_payload
 from indieweb.models import Token
-from indieweb.views import _load_micropub_json_object
 from indieweb.websub import delivery_topic_link_allowed
 
 
@@ -59,7 +59,10 @@ def wire_token(db):
     ],
 )
 def test_duplicate_json_members_rejected_before_host_work(client, wire_token, endpoint, body):
-    with patch("indieweb.views.get_micropub_handler") as handler, patch("indieweb.views.default_storage") as storage:
+    with (
+        patch("indieweb.views.get_micropub_handler") as handler,
+        patch("indieweb.micropub_media.default_storage") as storage,
+    ):
         response = client.post(
             reverse(f"indieweb:{endpoint}"),
             data=body,
@@ -74,7 +77,7 @@ def test_duplicate_json_members_rejected_before_host_work(client, wire_token, en
 
 def test_json_arrays_can_repeat_values_and_decode_is_cached(rf):
     request = rf.post("/", data=b'{"properties":{"category":["same","same"]}}', content_type="application/json")
-    payload = _load_micropub_json_object(request)
+    payload = json_payload(request)
     assert payload == {"properties": {"category": ["same", "same"]}}
-    with patch("indieweb.views.json.loads", side_effect=AssertionError("decoded twice")):
-        assert _load_micropub_json_object(request) is payload
+    with patch("indieweb.micropub_requests.json.loads", side_effect=AssertionError("decoded twice")):
+        assert json_payload(request) is payload

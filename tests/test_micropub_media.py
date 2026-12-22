@@ -565,7 +565,7 @@ def test_media_post_with_recursion_error_in_json_loads_returns_400_not_500(clien
         def __getattr__(self, name):
             return getattr(self._real, name)
 
-    monkeypatch.setattr("indieweb.views.json", _ProxyJson(json_module))
+    monkeypatch.setattr("indieweb.micropub_requests.json", _ProxyJson(json_module))
 
     handler = _MediaHookHandler()
     monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: handler)
@@ -895,7 +895,7 @@ def test_media_upload_storage_os_error_returns_500(client, monkeypatch, user, me
     def fail_save(name, content, max_length=None):
         raise OSError("storage unavailable")
 
-    monkeypatch.setattr("indieweb.views.default_storage.save", fail_save)
+    monkeypatch.setattr("indieweb.micropub_media.default_storage.save", fail_save)
     token = _make_token(user, "media")
 
     response = client.post(media_url, data={"file": _upload()}, Authorization=f"Bearer {token.key}")
@@ -1193,9 +1193,9 @@ def test_micropub_create_rejects_short_spool_write_before_storage(client, monkey
         storage_calls.append(name)
         return name
 
-    monkeypatch.setattr("indieweb.views.SpooledTemporaryFile", ShortWritingSpool)
-    monkeypatch.setattr("indieweb.views.default_storage.exists", lambda name: False)
-    monkeypatch.setattr("indieweb.views.default_storage.save", save)
+    monkeypatch.setattr("indieweb.micropub_media.SpooledTemporaryFile", ShortWritingSpool)
+    monkeypatch.setattr("indieweb.micropub_media.default_storage.exists", lambda name: False)
+    monkeypatch.setattr("indieweb.micropub_media.default_storage.save", save)
     monkeypatch.setattr("indieweb.views.get_micropub_handler", InMemoryMicropubHandler)
     token = _make_token(user, "create")
     response = client.post(
@@ -1217,7 +1217,7 @@ def test_micropub_create_storage_os_error_returns_500(client, monkeypatch, user,
     def fail_save(name, content, max_length=None):
         raise OSError("storage unavailable")
 
-    monkeypatch.setattr("indieweb.views.default_storage.save", fail_save)
+    monkeypatch.setattr("indieweb.micropub_media.default_storage.save", fail_save)
 
     class FailingHandler(InMemoryMicropubHandler):
         def create_entry(self, properties, user):
@@ -1250,7 +1250,7 @@ def test_micropub_create_cleans_up_saved_photo_when_later_save_fails(
         saved_names.append(stored_name)
         return stored_name
 
-    monkeypatch.setattr("indieweb.views.default_storage.save", fail_second_save)
+    monkeypatch.setattr("indieweb.micropub_media.default_storage.save", fail_second_save)
 
     class FailingHandler(InMemoryMicropubHandler):
         def create_entry(self, properties, user):

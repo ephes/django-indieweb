@@ -8,7 +8,7 @@ from django.core.files.uploadedfile import UploadedFile
 from django.urls import reverse
 
 from indieweb.cors import DEFAULT_CORS_ALLOWED_HEADERS, get_cors_config
-from indieweb.views import _MicropubMediaUploadError, _store_micropub_media_uploads
+from indieweb.micropub_media import MicropubMediaUploadError, store_uploads
 from tests.test_micropub_media import JPEG_BYTES
 
 ORIGIN = "https://client.example.test"
@@ -87,10 +87,10 @@ def test_actual_upload_size_is_bounded_before_any_storage(settings, rf, aggregat
     settings.INDIEWEB_MEDIA_MAX_UPLOAD_BYTES = len(JPEG_BYTES) if not aggregate else None
     settings.INDIEWEB_MEDIA_MAX_UPLOAD_TOTAL_BYTES = len(JPEG_BYTES) * 2 - 1 if aggregate else None
     files = [upload(BytesIO(JPEG_BYTES)) for _ in range(2)] if aggregate else [upload(BytesIO(JPEG_BYTES + b"x"))]
-    with patch("indieweb.views.default_storage") as storage:
+    with patch("indieweb.micropub_media.default_storage") as storage:
         storage.exists.return_value = False
-        with pytest.raises(_MicropubMediaUploadError) as exc:
-            _store_micropub_media_uploads(rf.post("/"), files)
+        with pytest.raises(MicropubMediaUploadError) as exc:
+            store_uploads(rf.post("/"), files)
     assert exc.value.status_code == 413
     assert not storage.mock_calls
 
@@ -107,11 +107,11 @@ def test_only_admitted_snapshot_bytes_reach_storage(settings, rf, stream_type):
         seen.append(b"".join(content.chunks()))
         return name
 
-    with patch("indieweb.views.default_storage") as storage:
+    with patch("indieweb.micropub_media.default_storage") as storage:
         storage.exists.return_value = False
         storage.save.side_effect = save
         storage.url.return_value = "/media/synthetic.jpg"
-        urls = _store_micropub_media_uploads(rf.post("/"), [upload(stream_type(JPEG_BYTES))])
+        urls = store_uploads(rf.post("/"), [upload(stream_type(JPEG_BYTES))])
     assert seen == [JPEG_BYTES]
     assert urls == ["http://testserver/media/synthetic.jpg"]
     assert all(content.closed for content in saved_files)
@@ -119,17 +119,17 @@ def test_only_admitted_snapshot_bytes_reach_storage(settings, rf, stream_type):
 
 def test_snapshot_closed_when_later_upload_is_refused(rf):
     snapshots = []
-    from indieweb import views
+    from indieweb import micropub_media
 
-    original = views._validate_micropub_media_upload
+    original = micropub_media._validate_upload
 
     def validate(candidate):
         snapshots.append(candidate)
         return original(candidate)
 
-    with patch.object(views, "_validate_micropub_media_upload", side_effect=validate):
-        with pytest.raises(_MicropubMediaUploadError):
-            _store_micropub_media_uploads(rf.post("/"), [upload(BytesIO(JPEG_BYTES)), upload(BytesIO(b"invalid"))])
+    with patch.object(micropub_media, "_validate_upload", side_effect=validate):
+        with pytest.raises(MicropubMediaUploadError):
+            store_uploads(rf.post("/"), [upload(BytesIO(JPEG_BYTES)), upload(BytesIO(b"invalid"))])
     assert snapshots and all(candidate.closed for candidate in snapshots)
 
 
@@ -149,12 +149,12 @@ def test_owned_spool_closes_on_io_failure(rf, failure):
             raise OSError("synthetic read failure")
 
     stream = BrokenStream(JPEG_BYTES) if failure == "read" else BytesIO(JPEG_BYTES)
-    with patch("indieweb.views.SpooledTemporaryFile", side_effect=spool):
-        with patch("indieweb.views.default_storage") as storage:
+    with patch("indieweb.micropub_media.SpooledTemporaryFile", side_effect=spool):
+        with patch("indieweb.micropub_media.default_storage") as storage:
             storage.exists.return_value = False
             storage.save.side_effect = OSError("synthetic storage failure")
-            with pytest.raises(_MicropubMediaUploadError) as exc:
-                _store_micropub_media_uploads(rf.post("/"), [upload(stream)])
+            with pytest.raises(MicropubMediaUploadError) as exc:
+                store_uploads(rf.post("/"), [upload(stream)])
     assert exc.value.status_code == 500
     assert spools and all(item.closed for item in spools)
 
@@ -171,9 +171,9 @@ def test_large_snapshot_spools_to_disk_and_closes(settings, rf):
         saved.append(candidate)
         return name
 
-    with patch("indieweb.views.default_storage") as storage:
+    with patch("indieweb.micropub_media.default_storage") as storage:
         storage.exists.return_value = False
         storage.save.side_effect = save
         storage.url.return_value = "/media/synthetic.jpg"
-        _store_micropub_media_uploads(rf.post("/"), [upload(BytesIO(content))])
+        store_uploads(rf.post("/"), [upload(BytesIO(content))])
     assert len(saved) == 1 and saved[0].closed

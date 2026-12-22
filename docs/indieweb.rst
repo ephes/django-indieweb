@@ -30,6 +30,22 @@ indieweb.indieauth module
    :show-inheritance:
    :undoc-members:
 
+indieweb.micropub\_media module
+-------------------------------
+
+.. automodule:: indieweb.micropub_media
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
+indieweb.micropub\_requests module
+----------------------------------
+
+.. automodule:: indieweb.micropub_requests
+   :members:
+   :show-inheritance:
+   :undoc-members:
+
 indieweb.models module
 ----------------------
 

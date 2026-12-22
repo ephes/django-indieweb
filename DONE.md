@@ -4,6 +4,20 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-22
 
+### Split the largest modules by responsibility
+
+- `views.py` keeps the views and their wire format. IndieAuth client, redirect
+  and PKCE rules moved to `indieauth.py`, the body cap to `body_limit.py`,
+  Micropub uploads to `micropub_media.py`, and Micropub request parsing and
+  property validation to `micropub_requests.py`. `action` and `url` are read in
+  one place for both Micropub views, and update, delete and undelete share one
+  path through URL check, policy, authority and handler errors.
+- Order, rules and what stays as it is: `specs/2026-12-22_module_boundaries.md`.
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W`, the
+  affected test files, and a comparison of old and new code on generated input.
+- Documentation: API reference in `docs/indieweb.rst`, one reference in
+  `docs/micropub.rst`. Changelog: added an Unreleased entry.
+
 ### Keep spam decisions, report unreachable targets, refuse malformed Micropub JSON
 
 - Webmention receive: a row the owner set to `spam` keeps its status and

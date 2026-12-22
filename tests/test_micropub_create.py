@@ -483,9 +483,9 @@ class TestMicropubCreate:
         ],
     )
     def test_sanitize_slug_value_leaves_no_dot_dot(self, raw, expected):
-        from indieweb.views import MicropubView
+        from indieweb.micropub_requests import _sanitized_slug
 
-        sanitized = MicropubView._sanitize_slug_value(raw)
+        sanitized = _sanitized_slug(raw)
 
         assert sanitized == expected
         assert sanitized is None or ".." not in sanitized

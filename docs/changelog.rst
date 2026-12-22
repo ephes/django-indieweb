@@ -6,6 +6,12 @@ Changelog
 Unreleased
 ----------
 
+* Split the largest modules by responsibility: IndieAuth rules, the request
+  body cap, Micropub uploads and Micropub request parsing now live beside
+  ``indieweb.views``. Behaviour, settings, URLs and logger names are unchanged,
+  and every public name stays importable from its old module. Code that patches
+  or imports underscore-prefixed names has to follow them to their new module.
+
 * Let Micropub handlers name the ``post-status`` and ``visibility`` values they
   honour in ``supported_post_statuses`` and ``supported_visibilities``. The
   endpoint refuses creates and updates with any other value with ``400`` and an
