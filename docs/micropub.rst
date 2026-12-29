@@ -550,7 +550,7 @@ The handler receives:
      "post-status": ["draft"]
    }
 
-For list-shaped command properties, clients can use array notation:
+Clients can send several values with array notation:
 
 .. code:: bash
 
@@ -565,9 +565,14 @@ For list-shaped command properties, clients can use array notation:
      -d "mp-syndicate-to[]=https://news.example/list"
 
 Only ``category`` keeps the historical comma-splitting behavior. Command
-properties are not comma-split. Array notation is meaningful only for the
-list-shaped command properties shown above: ``mp-channel``,
-``mp-photo-alt``, and ``mp-syndicate-to``.
+properties are not comma-split. Array notation works for every property the
+endpoint reads from a form, for example ``in-reply-to[]`` and
+``syndication[]``, and wins over the plain spelling of the same property.
+
+Micropub defines HTML content for JSON requests only. A form create whose only
+text is ``content[html]`` is refused with ``400`` and a JSON body, before a
+file is stored or the handler is called, so the text is not lost behind a
+successful answer.
 
 Microformats2 JSON creates pass the submitted ``properties`` object to the
 handler unchanged, including command properties and ``post-status``, except
@@ -1449,8 +1454,8 @@ The Micropub endpoint returns the following HTTP status codes:
   entry's URL did not change (delete always returns this on success)
 - ``400 Bad Request`` - Invalid request data: the configured handler raised
   on entry creation; a create request submitted server-managed ``uid`` or
-  ``author`` properties, a file in a field other than ``photo``, or
-  microformats2 JSON without a ``type`` array or with a property that is not an
+  ``author`` properties, a file in a field other than ``photo``, a form
+  whose only text is ``content[html]``, or microformats2 JSON without a ``type`` array or with a property that is not an
   array; an action request had an unknown ``url`` (handler
   raised ``ValueError``), missing ``url``, malformed JSON, a non-object
   JSON body, or — for ``action=update`` — a non-JSON body, an empty update

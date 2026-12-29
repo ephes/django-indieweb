@@ -4,6 +4,18 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Stop losing values of Micropub form creates
+
+- `name[]` is read for every property the form create knows, not only for the
+  list-shaped ones. The other properties ignore empty values, like the plain
+  spelling. The array spelling still wins over the plain one.
+- `content[html]` without other text is refused with a Micropub JSON error
+  before storage and handler calls.
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W`, the
+  Micropub test files.
+- Documentation: updated `docs/micropub.rst` and `docs/api.rst`. Changelog:
+  added Unreleased entries.
+
 ### Refuse Webmentions from a page to itself
 
 - The receive endpoint answers `400` before storing, queueing or fetching

@@ -6,6 +6,14 @@ Changelog
 Unreleased
 ----------
 
+* Read the array notation of every form property in Micropub creates, such as
+  ``in-reply-to[]`` and ``syndication[]``. Only some properties accepted it; the
+  others were dropped while the request still succeeded.
+
+* Refuse a Micropub form create whose only text is ``content[html]`` with
+  ``400``. It used to succeed with an empty post, because Micropub defines HTML
+  content for JSON requests only.
+
 * Refuse a received Webmention whose ``source`` and ``target`` are the same page
   with ``400``, as the specification requires. Pages usually link to themselves,
   so anyone could make a page show up as a mention of itself.

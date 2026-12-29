@@ -104,6 +104,7 @@ from .micropub_requests import (  # noqa: F401 - published names stay importable
     MICROPUB_URL_CREATE_PROPERTIES,
     MicropubInvalidProperties,
     MicropubUnsupportedFileField,
+    MicropubUnsupportedHtmlContent,
     MicropubUnsupportedPublication,
     check_publication_properties,
     filtered_query_items,
@@ -1551,6 +1552,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
         exc: MicropubMediaUploadError
         | MicropubInvalidProperties
         | MicropubUnsupportedFileField
+        | MicropubUnsupportedHtmlContent
         | MicropubUnsupportedPublication,
     ) -> HttpResponse:
         """Map a create-request parsing failure to its error response."""
@@ -1558,6 +1560,8 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
             return _micropub_media_upload_error_response(exc)
         if isinstance(exc, MicropubUnsupportedFileField):
             return HttpResponse("invalid_request: file uploads are only supported for photo", status=400)
+        if isinstance(exc, MicropubUnsupportedHtmlContent):
+            return JsonResponse({"error": "invalid_request", "error_description": str(exc)}, status=400)
         if isinstance(exc, MicropubUnsupportedPublication):
             return self._unsupported_publication_response(exc)
         return _invalid_request()
@@ -1787,6 +1791,7 @@ class MicropubView(CSRFExemptMixin, CorsMixin, RateLimitMixin, TokenAuthMixin, V
                 MicropubMediaUploadError,
                 MicropubInvalidProperties,
                 MicropubUnsupportedFileField,
+                MicropubUnsupportedHtmlContent,
                 MicropubUnsupportedPublication,
             ) as exc:
                 return self._create_parse_error_response(exc)

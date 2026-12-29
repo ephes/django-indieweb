@@ -46,6 +46,7 @@ MICROPUB_FORM_CREATE_PROPERTIES = (
     "mp-photo-alt",
     "mp-syndicate-to",
 )
+# Properties whose ``name[]`` spelling keeps empty values, because the position of a value can matter.
 MICROPUB_FORM_CREATE_LIST_PROPERTIES = (
     "content",
     "photo",
@@ -120,6 +121,10 @@ class MicropubInvalidProperties(ValueError):
 
 class MicropubUnsupportedFileField(ValueError):
     """A multipart create with a file in a field that cannot be stored."""
+
+
+class MicropubUnsupportedHtmlContent(ValueError):
+    """A form create whose only text is ``content[html]``; the message goes to the client."""
 
 
 class MicropubUnsupportedPublication(ValueError):
@@ -250,11 +255,26 @@ def parse_json_properties(request: HttpRequest) -> dict[str, Any]:
     }
 
 
+def _form_publication_properties(request: HttpRequest) -> dict[str, list[str]]:
+    """Return ``post-status`` and ``visibility`` of a form create; each may have one value."""
+    properties: dict[str, list[str]] = {}
+    for name in MICROPUB_PUBLICATION_PROPERTIES:
+        submitted = [*request.POST.getlist(name), *request.POST.getlist(f"{name}[]")]
+        values = list(dict.fromkeys(value for value in submitted if value))
+        if len(values) > 1:
+            raise MicropubUnsupportedPublication(f"{name} must have one value")
+        if values:
+            properties[name] = values
+    return properties
+
+
 def parse_form_properties(request: HttpRequest) -> dict[str, Any]:
     """Return the properties of a form-encoded or multipart create, without its files.
 
     Raises ``MicropubUnsupportedFileField`` when a file arrives outside
-    ``photo``, so a file is never dropped silently, and
+    ``photo``, so a file is never dropped silently,
+    ``MicropubUnsupportedHtmlContent`` when ``content[html]`` is the only
+    text, because Micropub defines HTML content for JSON alone, and
     ``MicropubUnsupportedPublication`` for two different ``post-status`` or
     ``visibility`` values.
     """
@@ -269,18 +289,17 @@ def parse_form_properties(request: HttpRequest) -> dict[str, Any]:
             properties[name] = [value]
 
     # The array spelling wins over the plain one.
-    for name in MICROPUB_FORM_CREATE_LIST_PROPERTIES:
-        if f"{name}[]" in request.POST:
-            properties[name] = request.POST.getlist(f"{name}[]")
-
-    for name in MICROPUB_PUBLICATION_PROPERTIES:
-        submitted = [*request.POST.getlist(name), *request.POST.getlist(f"{name}[]")]
-        values = list(dict.fromkeys(value for value in submitted if value))
-        if len(values) > 1:
-            raise MicropubUnsupportedPublication(f"{name} must have one value")
+    for name in MICROPUB_FORM_CREATE_PROPERTIES:
+        values = request.POST.getlist(f"{name}[]")
+        if name not in MICROPUB_FORM_CREATE_LIST_PROPERTIES:
+            values = [value for value in values if value]
         if values:
             properties[name] = values
-    return properties
+
+    if request.POST.get("content[html]") and not any(properties.get("content", [])):
+        raise MicropubUnsupportedHtmlContent("HTML content needs a JSON request, nothing was saved")
+
+    return properties | _form_publication_properties(request)
 
 
 def check_publication_properties(properties: dict[str, Any], handler: MicropubContentHandler) -> None:

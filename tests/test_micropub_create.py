@@ -381,6 +381,84 @@ class TestMicropubCreate:
         assert received_properties["video"] == ["https://example.com/one.mp4", "https://example.com/two.mp4"]
 
     @pytest.mark.django_db
+    @pytest.mark.parametrize(
+        ("name", "values"),
+        [
+            ("in-reply-to", ["https://one.example/post", "https://two.example/post"]),
+            ("like-of", ["https://one.example/post"]),
+            ("repost-of", ["https://one.example/post"]),
+            ("bookmark-of", ["https://one.example/post"]),
+            ("syndication", ["https://one.example/copy", "https://two.example/copy"]),
+            ("name", ["Title"]),
+            ("published", ["2026-12-29T01:00:00+01:00"]),
+        ],
+    )
+    def test_form_create_reads_array_notation_of_every_property(
+        self, client, token, micropub_url, monkeypatch, name, values
+    ):
+        """``name[]`` reaches the handler for every form property instead of vanishing behind a 201."""
+        handler = InMemoryMicropubHandler()
+        monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: handler)
+
+        response = client.post(
+            micropub_url,
+            data={"h": "entry", "content": "Text", f"{name}[]": ["", *values]},
+            Authorization=f"Bearer {token.key}",
+        )
+
+        assert response.status_code == 201
+        (entry,) = handler.entries.values()
+        assert entry.properties[name] == values
+
+    @pytest.mark.django_db
+    def test_form_create_ignores_empty_array_notation(self, client, token, micropub_url, monkeypatch):
+        """An empty form field stays absent, like the plain spelling."""
+        handler = InMemoryMicropubHandler()
+        monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: handler)
+
+        response = client.post(
+            micropub_url,
+            data={"h": "entry", "content": "Text", "in-reply-to[]": ""},
+            Authorization=f"Bearer {token.key}",
+        )
+
+        assert response.status_code == 201
+        (entry,) = handler.entries.values()
+        assert "in-reply-to" not in entry.properties
+
+    @pytest.mark.django_db
+    def test_form_create_with_array_url_is_validated(self, client, token, micropub_url, monkeypatch):
+        """The array spelling passes the same URL check as the plain one."""
+        handler = InMemoryMicropubHandler()
+        monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: handler)
+
+        response = client.post(
+            micropub_url,
+            data={"h": "entry", "content": "Text", "in-reply-to[]": "javascript:alert(1)"},
+            Authorization=f"Bearer {token.key}",
+        )
+
+        assert response.status_code == 400
+        assert not handler.entries
+
+    @pytest.mark.django_db
+    def test_form_create_refuses_html_content(self, client, token, micropub_url, monkeypatch):
+        """HTML content needs JSON: a form with ``content[html]`` must not create an empty post."""
+        handler = InMemoryMicropubHandler()
+        monkeypatch.setattr("indieweb.views.get_micropub_handler", lambda: handler)
+
+        response = client.post(
+            micropub_url,
+            data={"h": "entry", "name": "Title", "content[html]": "<p>Text</p>"},
+            Authorization=f"Bearer {token.key}",
+        )
+
+        assert response.status_code == 400
+        assert response.json()["error"] == "invalid_request"
+        assert "JSON" in response.json()["error_description"]
+        assert not handler.entries
+
+    @pytest.mark.django_db
     def test_form_create_forwards_single_command_properties(self, client, token, micropub_url, monkeypatch):
         """Test that single-value command properties are forwarded as arrays without execution."""
         received_properties = None

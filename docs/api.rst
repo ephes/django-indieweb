@@ -807,9 +807,11 @@ Form-encoded creates normalize forwarded properties to arrays. Single
 ``mp-slug``, ``mp-channel``, ``mp-photo-alt``, ``mp-syndicate-to``, and
 ``post-status`` form values become one-item arrays in the handler properties,
 and so does ``visibility``.
-``mp-channel[]``, ``mp-photo-alt[]``, and ``mp-syndicate-to[]`` preserve all
-submitted values as arrays. Only ``category`` is comma-split; command
-properties are not comma-split.
+Every property in the list above can also be sent in array notation, such as
+``in-reply-to[]`` or ``syndication[]``, with one or more values. Empty values
+are ignored, except for ``content``, ``photo``, ``audio``, ``video``,
+``category``, ``mp-channel``, ``mp-photo-alt``, and ``mp-syndicate-to``. Only
+``category`` is comma-split; command properties are not comma-split.
 
 Microformats2 JSON create requests pass the submitted ``properties`` object to
 ``MicropubContentHandler.create_entry()`` unchanged, including command
@@ -1647,6 +1649,9 @@ All endpoints may return these error responses:
 - Micropub multipart create with a file in a field other than ``photo`` or
   ``photo[]``. The body is
   ``invalid_request: file uploads are only supported for photo``.
+- Micropub form create whose only text is ``content[html]``. The JSON body
+  carries ``invalid_request`` and an ``error_description``: HTML content needs a
+  JSON request.
 - Micropub media endpoint upload requests that are not ``multipart/form-data``
   or do not include a ``file`` part.
 
