@@ -6,6 +6,15 @@ Changelog
 Unreleased
 ----------
 
+0.8.0 (2026-12-29)
+------------------
+
+* **Note:** Versions ``0.7.0`` and ``0.7.1`` were tagged but never published to
+  PyPI. PyPI users upgrading from ``0.6.2`` also receive all changes listed under
+  these two versions below, among them security fixes, the new minimum of Python
+  3.11.5 and several behaviour changes. Stop the application and run ``migrate``;
+  the database migrations ``0029`` to ``0034`` are new since ``0.6.2``.
+
 * Fix the IndieAuth consent page, whose Approve and Deny buttons ended in a CSRF
   error (``403``) in current browsers since 0.7.0. The page was sent with
   ``Referrer-Policy: no-referrer``, which makes browsers submit forms with
@@ -35,7 +44,8 @@ Unreleased
   keeps Micropub posts in memory. ``client.py`` approves the consent page and
   works with Django's own login view.
 
-* Update dependencies.
+* Lock soupsieve 4.1.6 and urllib3 2.8.1 for development. Runtime dependencies are
+  unchanged.
 
 * Lock sqlparse 0.6.1 for development, which fixes one published advisory of
   medium severity. Runtime dependencies are unchanged.
@@ -117,7 +127,8 @@ Unreleased
   unreachable IPv6 or IPv4 address no longer fails at random.
 
 * Accept an IndieAuth ``state`` of up to 1024 instead of 32 characters. **This
-  release needs a migration** (``0034_auth_state_length``).
+  release needs database migrations** (``0033_outbound_failure_attempts`` and
+  ``0034_auth_state_length``).
 
 * Keep a Webmention hidden that was set to ``spam`` in the admin. Receiving it
   again used to verify and show it once more. Rows the configured spam checker

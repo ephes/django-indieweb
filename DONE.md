@@ -4,6 +4,19 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Prepare the 0.8.0 release
+
+- Moved the ``Unreleased`` changelog entries under ``0.8.0 (2026-12-29)`` with a
+  note for PyPI users, because ``0.7.0`` and ``0.7.1`` were never published there.
+  The entry about the longer IndieAuth ``state`` now names migration ``0033`` too.
+- ``pyproject.toml``, ``src/indieweb/__init__.py``, ``docs/conf.py`` and the
+  editable ``uv.lock`` entry say 0.8.0.
+- Documentation: changelog only.
+- Validation: the whole pytest suite and the storage lane on file SQLite, mypy,
+  prek, Sphinx ``-W``, ``uv build``, ``twine check``, the SBOM export, wheel
+  installs in fresh environments (Python 3.11 and 3.14) and an upgrade of a 0.6.2
+  database. The rest of the tox matrix was not run.
+
 ### Fix what a walk through the package in real browsers turned up
 
 - Followed the README and the tutorial word for word in a new project and used
