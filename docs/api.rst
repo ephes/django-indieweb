@@ -305,9 +305,10 @@ the original submitted value is still shown, stored, and returned.
 - If user is authenticated: Returns the consent screen with
   ``X-Frame-Options: DENY`` and ``Content-Security-Policy: frame-ancestors
   'none'`` to prevent framing, plus ``Cache-Control: no-store``,
-  ``Pragma: no-cache`` and ``Referrer-Policy: no-referrer`` so the rendered
-  request parameters are not cached and the consent URL is not sent as a
-  ``Referer``. When the logged-in user has a configured
+  ``Pragma: no-cache`` and ``Referrer-Policy: same-origin`` so the rendered
+  request parameters are not cached and the consent URL is not sent to other
+  sites as a ``Referer``. (With ``no-referrer``, browsers submit the consent form with
+  ``Origin: null`` and Django's CSRF check refuses it.) When the logged-in user has a configured
   h-card profile URL, the consent screen also shows that local identity URL
   and warns if it differs from the submitted ``me`` value.
 - If user is authenticated and approves: Redirects to ``redirect_uri`` with

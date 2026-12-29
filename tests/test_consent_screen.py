@@ -190,7 +190,7 @@ class TestConsentScreenDisplay:
         assert response["X-Frame-Options"] == "DENY"
         assert "frame-ancestors 'none'" in response["Content-Security-Policy"]
 
-    def test_consent_screen_is_not_cacheable_and_sends_no_referrer(self, client, user, auth_url):
+    def test_consent_screen_is_not_cacheable_and_sends_no_foreign_referrer(self, client, user, auth_url):
         """Consent GET renders request parameters, so it must not be cached or leak via Referer."""
         client.login(username=user.username, password="testpass")
 
@@ -199,11 +199,27 @@ class TestConsentScreenDisplay:
         assert response.status_code == 200
         assert response["Cache-Control"] == "no-store"
         assert response["Pragma"] == "no-cache"
-        assert response["Referrer-Policy"] == "no-referrer"
+        assert response["Referrer-Policy"] == "same-origin"
 
 
 class TestConsentActions:
     """Test consent approval and denial actions."""
+
+    @pytest.mark.parametrize("action", ["approve", "deny"])
+    def test_consent_form_passes_the_csrf_check_as_a_browser_submits_it(self, user, auth_url, action):
+        """Browsers send ``Origin: null`` for a form on a page whose policy is ``no-referrer``."""
+        client = Client(enforce_csrf_checks=True)
+        client.force_login(user)
+        page = client.get(auth_url, _authorization_request_data())
+        origin = "null" if page["Referrer-Policy"] == "no-referrer" else "http://testserver"
+
+        response = client.post(
+            auth_url,
+            {**_consent_data(action=action), "csrfmiddlewaretoken": page.context["csrf_token"]},
+            headers={"origin": origin},
+        )
+
+        assert response.status_code == 302
 
     @pytest.mark.parametrize("action", ["approve", "deny"])
     def test_consent_redirect_is_not_cacheable_and_sends_no_referrer(self, client, user, auth_url, action):

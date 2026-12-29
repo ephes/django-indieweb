@@ -6,6 +6,12 @@ Changelog
 Unreleased
 ----------
 
+* Fix the IndieAuth consent page, whose Approve and Deny buttons ended in a CSRF
+  error (``403``) in current browsers since 0.7.0. The page was sent with
+  ``Referrer-Policy: no-referrer``, which makes browsers submit forms with
+  ``Origin: null``. It now uses ``same-origin``, so other sites still receive no
+  ``Referer``.
+
 * Update dependencies.
 
 * Lock sqlparse 0.6.1 for development, which fixes one published advisory of

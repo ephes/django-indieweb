@@ -863,7 +863,10 @@ class AuthView(CSRFExemptMixin, CorsMixin, RateLimitMixin, IndieAuthBodyLimitMix
         response = render(request, "indieweb/consent.html", context)
         response["X-Frame-Options"] = "DENY"
         response["Content-Security-Policy"] = "frame-ancestors 'none'"
-        return _no_store_no_referrer(response)
+        # Not "no-referrer": browsers would then send "Origin: null" with the
+        # consent form, and Django's CSRF check would refuse every answer.
+        response["Referrer-Policy"] = "same-origin"
+        return _no_store(response)
 
     def post(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponseBase:
         logger.info(f"auth view post: {request.method} {redact_url(request.path)}, {args}, {kwargs}")
