@@ -925,6 +925,50 @@ class TestWebmentionProcessor:
             assert str(captured[0].url) == source_url
             assert str(captured[1].url) == final_url
 
+    @pytest.mark.parametrize("queued", [False, True])
+    @pytest.mark.parametrize("location", ["/article", "https://www.mysite.com/article/#comments"])
+    def test_source_that_redirects_to_its_target_is_no_mention(self, processor, location, queued):
+        """A moved page that links to itself is no mention, not even one that was verified before the move."""
+        source_url = "https://mysite.com/old-article"
+        target_url = "https://mysite.com/article"
+        existing = Webmention.objects.create(
+            source_url=source_url,
+            target_url=target_url,
+            status="verified",
+            verified_at=django_timezone.now(),
+        )
+        responses = [
+            _source_response(status_code=301, headers={"Location": location}),
+            _source_response(status_code=200, text=f'<a class="u-url" href="{target_url}">Permalink</a>'),
+        ]
+
+        if queued:
+            client = _make_test_http_client(_build_response_handler(return_value=None, side_effect=responses))
+            process_queued_webmention(existing.pk, client=client)
+        else:
+            with _processor_client(processor, side_effect=responses):
+                processor.process_webmention(source_url, target_url)
+
+        existing.refresh_from_db()
+        assert existing.status == "failed"
+        assert existing.verified_at is None
+
+    @pytest.mark.parametrize("location", ["/new-article", "/article?page=2"])
+    def test_source_that_redirects_to_another_page_of_the_site_can_mention(self, processor, location):
+        """Only the target itself is refused after a redirect."""
+        target_url = "https://mysite.com/article"
+
+        with _processor_client(
+            processor,
+            side_effect=[
+                _source_response(status_code=301, headers={"Location": location}),
+                _source_response(status_code=200, text=f'<a href="{target_url}">Link</a>'),
+            ],
+        ):
+            webmention = processor.process_webmention("https://mysite.com/old-article", target_url)
+
+        assert webmention.status == "verified"
+
     def test_processor_resolves_relative_source_redirect_location(self, processor):
         """Test relative source redirect locations resolve against the redirecting URL."""
         source_url = "https://example.com/posts/original"

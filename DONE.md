@@ -4,6 +4,19 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Refuse Webmentions whose source redirects to the target
+
+- After fetching the source, the processor compares its final address with the
+  target the way the receive endpoint compares the submitted ones, and marks the
+  row as failed when both name the same page. This covers synchronous and queued
+  processing and rows that were verified before.
+- Validation: `uv run ruff check .`, `uv run mypy`, `prek`, `sphinx-build -W`,
+  `tests/test_webmention_processor.py`, `tests/test_webmention_endpoint.py`,
+  `tests/test_webmention_target_spellings.py` and the other Webmention receive
+  tests.
+- Documentation: updated `docs/webmention.rst`. Changelog: added an Unreleased
+  entry.
+
 ### Prepare the 0.8.0 release
 
 - Moved the ``Unreleased`` changelog entries under ``0.8.0 (2026-12-29)`` with a

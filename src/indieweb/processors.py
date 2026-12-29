@@ -77,6 +77,7 @@ from .webmention_parse_worker import (
 from .webmention_urls import (  # noqa: F401 - published names stay importable from this module
     WebmentionCanonicalizationError,
     canonicalize_webmention_storage_url,
+    is_same_webmention_page,
     webmention_target_spellings,
 )
 
@@ -456,6 +457,15 @@ class WebmentionProcessor:
                         "warning",
                         f"Failed to fetch source URL {redact_url(source_url)}: {response.status_code}",
                     ),
+                )
+
+            # The endpoint compares the submitted URLs only. A renamed page
+            # redirects to its new address, which usually links to itself.
+            if is_same_webmention_page(fetched.final_url, target_url):
+                return _WebmentionOutcome(
+                    status="failed",
+                    received_at=received_at,
+                    log=("warning", f"Source URL {redact_url(source_url)} leads to the target page itself"),
                 )
 
             content_type = response.headers.get("content-type", "").lower()

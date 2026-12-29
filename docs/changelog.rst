@@ -6,6 +6,11 @@ Changelog
 Unreleased
 ----------
 
+* Mark a received Webmention as failed when its ``source`` redirects to the
+  ``target`` page. Only the submitted addresses were compared, so the old address
+  of a renamed page could show up as a mention of the page by itself. Such a
+  mention that is already verified fails when it is received again.
+
 0.8.0 (2026-12-29)
 ------------------
 

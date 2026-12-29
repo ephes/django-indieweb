@@ -99,6 +99,12 @@ def webmention_target_spellings(page_url: str) -> set[str]:
     return spellings
 
 
+def is_same_webmention_page(source_url: str, target_url: str) -> bool:
+    """Return whether a Webmention source is its own target, see :func:`webmention_target_spellings`."""
+    source = canonicalize_webmention_storage_url(source_url.partition("#")[0])
+    return source in webmention_target_spellings(target_url)
+
+
 def _escape_spellings(component: str) -> tuple[str, str, str, str]:
     """Return ``component`` unchanged, with lowercase and uppercase escapes, and with readable non-ASCII text."""
 

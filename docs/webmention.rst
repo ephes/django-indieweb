@@ -219,6 +219,11 @@ trailing slash, ``www.``, ``http`` instead of ``https`` and the spelling of
 percent escapes make no difference; the query string does. Other pages of the
 same site stay valid sources.
 
+The same holds after redirects: if ``source`` redirects to the target page, for
+example because the page was renamed, processing ends with the status
+``failed``. This also applies when a mention that was verified before is
+received again.
+
 For production deployments that use a task queue, set
 ``INDIEWEB_WEBMENTION_ENQUEUE`` to a dotted path for a callable with this
 contract:
