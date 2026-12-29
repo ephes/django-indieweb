@@ -6,11 +6,6 @@ Changelog
 Unreleased
 ----------
 
-* Mark a received Webmention as failed when its ``source`` redirects to the
-  ``target`` page. Only the submitted addresses were compared, so the old address
-  of a renamed page could show up as a mention of the page by itself. Such a
-  mention that is already verified fails when it is received again.
-
 0.8.0 (2026-12-29)
 ------------------
 
@@ -72,6 +67,11 @@ Unreleased
 * Refuse a received Webmention whose ``source`` and ``target`` are the same page
   with ``400``, as the specification requires. Pages usually link to themselves,
   so anyone could make a page show up as a mention of itself.
+
+* Mark a received Webmention as failed when its ``source`` redirects to the
+  ``target`` page. Only the submitted addresses were compared, so the old address
+  of a renamed page could show up as a mention of the page by itself. Such a
+  mention that is already verified fails when it is received again.
 
 * Split the largest modules by responsibility: IndieAuth rules, the request
   body cap, Micropub uploads and Micropub request parsing now live beside
