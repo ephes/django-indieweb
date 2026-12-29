@@ -28,6 +28,10 @@ DATABASES = {
     "other": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"},
 }
 
+# The default PBKDF2 hasher is slow on purpose. With a thousand test users it
+# took most of the time of a whole run, and no test depends on the hash.
+PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
 ROOT_URLCONF = "tests.urls"
 
 INSTALLED_APPS = [
