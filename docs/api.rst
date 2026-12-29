@@ -635,8 +635,8 @@ Each token can be revoked with a CSRF-protected ``POST`` to
 ``/indieweb/tokens/<pk>/revoke/``. Revocation deletes the matching ``Token``
 row, so the bearer token immediately stops authenticating Micropub requests.
 Users can only list and revoke tokens owned by their own account. Missing or
-foreign token IDs return an empty ``404`` from the revoke view, with the same
-cache/framing headers; this endpoint does not render the host's ``handler404``
+foreign token IDs return the same short plain-text ``404`` from the revoke
+view, with the same cache/framing headers; this endpoint does not render the host's ``handler404``
 page.
 
 **Error Response:**
@@ -1538,7 +1538,8 @@ processor and update the row status.
 - ``400 Bad Request`` when ``source`` or ``target`` is missing, ``source`` or
   ``target`` is not a valid URL, submitted ``vouch`` is not a valid ``http`` or
   ``https`` URL, ``target`` is outside the configured ``Site`` domain, or
-  ``source`` and ``target`` are the same page
+  ``source`` and ``target`` are the same page. The plain-text body names the
+  reason; a source that could not be processed gets an empty body
 - ``503 Service Unavailable`` with ``Retry-After: 1`` in synchronous mode
   when parse capacity is exhausted; stored verification state is preserved.
   Queued workers should retry ``WebmentionParseCapacityError`` using their

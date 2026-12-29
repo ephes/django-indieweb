@@ -103,6 +103,31 @@ def test_token_management_blocks_framing(client, user, tokens_url):
 
 
 @pytest.mark.django_db
+def test_revoking_a_token_twice_shows_a_reason(client, user):
+    """The second of two open tabs still offers a token that is already gone."""
+    token = _make_token(user, key="revokedtwice")
+    client.force_login(user)
+    url = reverse("indieweb:token-revoke", args=[token.pk])
+    client.post(url)
+
+    response = client.post(url)
+
+    assert response.status_code == 404
+    assert response.content == b"Token not found. It may already be revoked."
+
+
+@pytest.mark.django_db
+def test_revoke_buttons_name_their_client(client, user, tokens_url):
+    """Screen readers list buttons without the table row around them."""
+    _make_token(user, client_id="https://app.example.org/?a=1&b=2", me="https://me.example/", key="buttontoken")
+    client.force_login(user)
+
+    body = client.get(tokens_url).content.decode()
+
+    assert 'aria-label="Revoke https://app.example.org/?a=1&amp;b=2"' in body
+
+
+@pytest.mark.django_db
 def test_token_management_renders_empty_list(client, user, tokens_url):
     client.login(username=user.username, password="password")
 

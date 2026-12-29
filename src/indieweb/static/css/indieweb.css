@@ -6,10 +6,12 @@
 
 .consent-details {
   background: #f8f9fa;
+  color: #212529; /* The site around it may be dark with light text. */
   border: 1px solid #dee2e6;
   border-radius: 0.25rem;
   padding: 1.5rem;
   margin-top: 1rem;
+  overflow-wrap: anywhere;
 }
 
 .consent-info {
@@ -36,10 +38,13 @@
   max-width: 1100px;
   margin: 2rem auto;
   padding: 2rem;
+  overflow-x: auto;
 }
 
+/* Below this width the columns shrink to one letter per line, so narrow screens scroll the table instead. */
 .token-list {
   width: 100%;
+  min-width: 56rem;
   border-collapse: collapse;
   margin-top: 1.5rem;
 }
@@ -50,11 +55,16 @@
   padding: 0.75rem;
   text-align: left;
   vertical-align: top;
+}
+
+/* Client, identity and scope come from outside and can be long. Dates, status and button stay readable. */
+.token-list td:nth-child(-n + 3) {
   overflow-wrap: anywhere;
 }
 
 .token-list th {
   background: #f8f9fa;
+  color: #212529;
 }
 
 .btn {

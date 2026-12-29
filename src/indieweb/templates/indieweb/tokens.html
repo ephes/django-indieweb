@@ -40,7 +40,7 @@
               <td>
                 <form method="post" action="{% url 'indieweb:token-revoke' token.pk %}">
                   {% csrf_token %}
-                  <button type="submit" class="btn btn-danger">Revoke</button>
+                  <button type="submit" class="btn btn-danger" aria-label="Revoke {{ token.client_id }}">Revoke</button>
                 </form>
               </td>
             </tr>

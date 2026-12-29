@@ -140,6 +140,25 @@ class TestWebmentionEndpoint:
         )
         assert response.status_code == 400
 
+    @pytest.mark.parametrize(
+        ("source", "target", "reason"),
+        [
+            ("", "https://{site}/post", "source and target are required"),
+            ("nonsense", "https://{site}/post", "source, target and vouch must be http or https URLs"),
+            ("https://me:secret@a.example/", "https://{site}/post", "URLs must not contain a user name or password"),
+            ("https://a.example/", "https://elsewhere.example/post", "target is not on this site"),
+            ("https://{site}/post/", "https://{site}/post", "source and target are the same page"),
+        ],
+    )
+    def test_refusal_names_its_reason(self, client, site, source, target, reason):
+        data = {"source": source.format(site=site.domain), "target": target.format(site=site.domain)}
+
+        response = client.post(reverse("indieweb:webmention"), data)
+
+        assert response.status_code == 400
+        assert response["Content-Type"] == "text/plain"
+        assert response.content.decode() == reason
+
     def test_target_must_be_on_our_domain(self, client, site):
         """Test that target URL must be on our domain."""
         url = reverse("indieweb:webmention")

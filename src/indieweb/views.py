@@ -1424,7 +1424,9 @@ class TokenRevokeView(UserLoginRequiredMixin, View):
         if not deleted:
             # Return inside dispatch so missing/foreign IDs get the same
             # private cache and framing policy as successful revocations.
-            response = HttpResponse(status=404)
+            response = HttpResponse(
+                "Token not found. It may already be revoked.", status=404, content_type="text/plain"
+            )
         else:
             response = redirect("indieweb:tokens")
         response["Content-Security-Policy"] = "frame-ancestors 'none'"
@@ -2228,6 +2230,11 @@ class WebmentionEndpoint(CSRFExemptMixin, CorsMixin, RateLimitMixin, View):
     rate_limit_key = "webmention"
     cors_allowed_methods = ("GET", "POST")
 
+    @staticmethod
+    def _bad_request(reason: str) -> HttpResponse:
+        """Tell the sender why a request was refused, without repeating what it submitted."""
+        return HttpResponse(reason, status=400, content_type="text/plain")
+
     def post(self, request: HttpRequest, *args: object, **kwargs: object) -> HttpResponse:  # noqa: C901
         """Handle incoming webmentions."""
         source = request.POST.get("source")
@@ -2236,7 +2243,7 @@ class WebmentionEndpoint(CSRFExemptMixin, CorsMixin, RateLimitMixin, View):
 
         # Basic validation
         if not source or not target:
-            return HttpResponse(status=400)
+            return self._bad_request("source and target are required")
 
         # Reject overlong URLs before model writes or queue enqueue so an
         # otherwise syntactically valid but oversized URL cannot raise
@@ -2259,7 +2266,7 @@ class WebmentionEndpoint(CSRFExemptMixin, CorsMixin, RateLimitMixin, View):
             if vouch is not None:
                 validator(vouch)
         except ValidationError:
-            return HttpResponse(status=400)
+            return self._bad_request("source, target and vouch must be http or https URLs")
 
         # Reject URLs that carry userinfo before canonicalization. Two
         # submissions like ``https://alice@example.com/post`` and
@@ -2271,19 +2278,21 @@ class WebmentionEndpoint(CSRFExemptMixin, CorsMixin, RateLimitMixin, View):
                 try:
                     parsed = urlparse(value)
                 except ValueError:
-                    return HttpResponse(status=400)
+                    return self._bad_request("source, target and vouch must be http or https URLs")
                 if parsed.username is not None or parsed.password is not None:
-                    return HttpResponse(status=400)
+                    return self._bad_request("URLs must not contain a user name or password")
 
         # Check target is on our domain
         if not self.is_valid_target(target):
-            return HttpResponse(status=400)
+            # Usually the Site still has its default domain "example.com".
+            logger.warning("Refused a webmention: its target is not on the domain of the current Site")
+            return self._bad_request("target is not on this site")
 
         # The specification has a receiver refuse a source that is its own
         # target. Most pages link to themselves, so the link check alone would
         # let anyone turn a page into a mention of itself.
         if canonicalize_webmention_storage_url(source.partition("#")[0]) in webmention_target_spellings(target):
-            return HttpResponse(status=400)
+            return self._bad_request("source and target are the same page")
 
         try:
             enqueue_webmention = _get_webmention_enqueue()

@@ -17,6 +17,19 @@
     background-color: #f9f9f9;
     border-radius: 8px;
     transition: background-color 0.2s ease;
+    /* Remote names and links can be longer than the page is wide. */
+    overflow-wrap: anywhere;
+}
+
+.webmention pre {
+    overflow-x: auto;
+}
+
+/* Without this, a long name squeezes these short texts to one letter per line. */
+.webmention-action,
+.webmention-link,
+.webmention time {
+    overflow-wrap: normal;
 }
 
 .webmention:hover {

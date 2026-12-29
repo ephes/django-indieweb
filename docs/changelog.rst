@@ -12,6 +12,20 @@ Unreleased
   ``Origin: null``. It now uses ``same-origin``, so other sites still receive no
   ``Referer``.
 
+* Keep long names, links and preformatted text of received Webmentions inside
+  the page. A single long URL made the whole page scroll sideways. The consent
+  page wraps long client addresses, and the token table scrolls on narrow
+  screens instead of showing one letter per line.
+
+* Set a text color in the light boxes of the consent page and the token table.
+  On sites with a dark design the text there was invisible.
+
+* Give the reason in the body of a refused Webmention (``400``) and log a
+  warning when the target is not on the configured site. A revoked or unknown
+  token shows a short text instead of an empty page.
+
+* Name the client in the accessible label of each Revoke button.
+
 * Update dependencies.
 
 * Lock sqlparse 0.6.1 for development, which fixes one published advisory of
