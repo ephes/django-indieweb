@@ -6,6 +6,9 @@ Changelog
 Unreleased
 ----------
 
+* Lock sqlparse 0.6.1 for development, which fixes one published advisory of
+  medium severity. Runtime dependencies are unchanged.
+
 * Declare the supported statuses and visibilities in the handler examples of the
   README, the start page and the tutorial, which would have published drafts and
   private posts, and replace the django-cast example, which used model fields

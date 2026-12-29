@@ -4,6 +4,17 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Lock patched sqlparse for development
+
+- Ran `uv lock --upgrade-package sqlparse`. Only sqlparse changed, from 0.6.0 to
+  0.6.1.
+- Compared both versions with the OSV database. 0.6.0 matches
+  `GHSA-xmww-55xg-h3vc` (code injection through generated PHP snippets, which
+  this project does not use); 0.6.1 matches none.
+- Validation: `uv lock --check` and the whole pytest suite. `uv pip check`
+  reports only the overridden Sphinx cap.
+- Documentation: no guide needed a change. Changelog: added an Unreleased entry.
+
 ### Correct the Micropub handler examples in the guides
 
 - The examples in the README, the start page and the tutorial name
