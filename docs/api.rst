@@ -1498,9 +1498,10 @@ POST Request
   Receiver-side Vouch verification, if configured, happens later in
   ``WebmentionProcessor`` or the queued worker path.
 
-The endpoint rejects missing parameters, malformed URLs, and targets whose
-network location does not exactly match the current ``Site.domain`` before
-processing or enqueueing.
+The endpoint rejects missing parameters, malformed URLs, targets whose
+network location does not exactly match the current ``Site.domain``, and pages
+that mention themselves (see :doc:`webmention`) before processing or
+enqueueing.
 
 **Synchronous Response:**
 
@@ -1533,7 +1534,8 @@ processor and update the row status.
 
 - ``400 Bad Request`` when ``source`` or ``target`` is missing, ``source`` or
   ``target`` is not a valid URL, submitted ``vouch`` is not a valid ``http`` or
-  ``https`` URL, or ``target`` is outside the configured ``Site`` domain
+  ``https`` URL, ``target`` is outside the configured ``Site`` domain, or
+  ``source`` and ``target`` are the same page
 - ``503 Service Unavailable`` with ``Retry-After: 1`` in synchronous mode
   when parse capacity is exhausted; stored verification state is preserved.
   Queued workers should retry ``WebmentionParseCapacityError`` using their

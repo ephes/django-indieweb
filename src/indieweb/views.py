@@ -126,6 +126,7 @@ from .models import Auth, Token, Webmention, WebSubSubscription
 from .parse_isolation import WebmentionParseCapacityError
 from .processors import WebmentionProcessor, canonicalize_webmention_storage_url
 from .rate_limit import RateLimitMixin
+from .webmention_urls import webmention_target_spellings
 from .websub import (
     WebSubDeliveryAdmissionError,
     WebSubDeliveryEnqueueError,
@@ -2268,6 +2269,12 @@ class WebmentionEndpoint(CSRFExemptMixin, CorsMixin, RateLimitMixin, View):
 
         # Check target is on our domain
         if not self.is_valid_target(target):
+            return HttpResponse(status=400)
+
+        # The specification has a receiver refuse a source that is its own
+        # target. Most pages link to themselves, so the link check alone would
+        # let anyone turn a page into a mention of itself.
+        if canonicalize_webmention_storage_url(source.partition("#")[0]) in webmention_target_spellings(target):
             return HttpResponse(status=400)
 
         try:

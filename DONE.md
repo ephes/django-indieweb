@@ -2,6 +2,19 @@
 
 Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but include validation and documentation/changelog notes so future contributors can understand what changed.
 
+## 2026-12-29
+
+### Refuse Webmentions from a page to itself
+
+- The receive endpoint answers `400` before storing, queueing or fetching
+  anything when `source` and `target` name the same page. The comparison uses
+  the spellings that display and counts already treat as one page. Other pages
+  of the site stay valid sources.
+- Validation: `uv run ruff check .`, `uv run mypy`, `sphinx-build -W`,
+  `tests/test_webmention_endpoint.py`.
+- Documentation: updated `docs/webmention.rst` and `docs/api.rst`. Changelog:
+  added an Unreleased entry.
+
 ## 2026-12-22
 
 ### Split the largest modules by responsibility

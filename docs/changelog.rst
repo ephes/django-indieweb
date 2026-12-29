@@ -6,6 +6,10 @@ Changelog
 Unreleased
 ----------
 
+* Refuse a received Webmention whose ``source`` and ``target`` are the same page
+  with ``400``, as the specification requires. Pages usually link to themselves,
+  so anyone could make a page show up as a mention of itself.
+
 * Split the largest modules by responsibility: IndieAuth rules, the request
   body cap, Micropub uploads and Micropub request parsing now live beside
   ``indieweb.views``, Webmention URL spellings and microformats reading beside

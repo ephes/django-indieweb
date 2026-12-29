@@ -208,6 +208,12 @@ behavior: after validating ``source`` and ``target``, it calls
 ``WebmentionProcessor.process_webmention()`` in the request path and returns
 ``201 Created`` with a ``Location`` header pointing to the status endpoint.
 
+A page cannot mention itself. If ``source`` and ``target`` name the same page,
+the answer is ``400`` and nothing is stored, queued or fetched. A fragment, one
+trailing slash, ``www.``, ``http`` instead of ``https`` and the spelling of
+percent escapes make no difference; the query string does. Other pages of the
+same site stay valid sources.
+
 For production deployments that use a task queue, set
 ``INDIEWEB_WEBMENTION_ENQUEUE`` to a dotted path for a callable with this
 contract:
@@ -256,8 +262,8 @@ If ``INDIEWEB_WEBMENTION_ENQUEUE`` cannot be imported, is not callable, or the
 callable raises, the receive endpoint returns HTTP ``500`` and does not fall
 back to inline processing. This fail-closed behavior avoids claiming a
 Webmention was queued when processing cannot be scheduled. Missing parameters,
-malformed URLs, JSON bodies, and targets outside the configured ``Site`` domain
-still return HTTP ``400`` before the enqueue hook is loaded or called.
+malformed URLs, JSON bodies, pages that mention themselves, and targets outside
+the configured ``Site`` domain still return HTTP ``400`` before the enqueue hook is loaded or called.
 Import and non-callable configuration failures happen before a row is persisted.
 If the callable itself raises, the ``Webmention`` row has already been created
 or reused and remains ``pending``; operators should rely on their queue retry

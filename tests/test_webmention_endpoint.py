@@ -649,6 +649,42 @@ class TestWebmentionEndpoint:
             )
             assert response.status_code == 400
 
+    @pytest.mark.parametrize(
+        "source",
+        [
+            "https://example.com/post",
+            "https://example.com/post/#comments",
+            "HTTPS://EXAMPLE.com:443/post",
+            "http://www.example.com/post/",
+        ],
+    )
+    @pytest.mark.parametrize("enqueue", [None, "tests.webmention_enqueue_hooks.capture_webmention_id"])
+    @patch("indieweb.views.WebmentionProcessor")
+    def test_page_cannot_mention_itself(self, mock_processor_class, client, settings, source, enqueue):
+        """A page that links to itself is refused before anything is stored, queued or fetched."""
+        settings.INDIEWEB_WEBMENTION_ENQUEUE = enqueue
+
+        response = client.post(
+            reverse("indieweb:webmention"), {"source": source, "target": "https://example.com/post#top"}
+        )
+
+        assert response.status_code == 400
+        assert webmention_enqueue_hooks.ENQUEUED_WEBMENTION_IDS == []
+        assert Webmention.objects.count() == 0
+        mock_processor_class.assert_not_called()
+
+    @override_settings(INDIEWEB_WEBMENTION_ENQUEUE="tests.webmention_enqueue_hooks.capture_webmention_id")
+    @pytest.mark.parametrize(
+        "source", ["https://example.com/other", "https://example.com/post?page=2", "https://other.com/post"]
+    )
+    def test_other_page_with_similar_address_can_mention(self, client, source):
+        """Only the same page is refused: other pages of the site and other hosts stay valid sources."""
+        response = client.post(
+            reverse("indieweb:webmention"), {"source": source, "target": "https://example.com/post"}
+        )
+
+        assert response.status_code == 202
+
     def test_csrf_exempt(self, client):
         """Test that the endpoint is CSRF exempt."""
         url = reverse("indieweb:webmention")
