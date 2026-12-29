@@ -3,7 +3,13 @@
 If you rename or remove a setting, this test fails so the docs stay current.
 """
 
+import re
 from pathlib import Path
+
+import pytest
+from django.template import engines
+
+from tests.doc_examples import ROOT
 
 KNOWN_SETTINGS = {
     "INDIEWEB_REQUIRE_PKCE",
@@ -41,3 +47,14 @@ def test_micropub_docs_mention_data_upload_max_number_files():
     """The Micropub deployment guidance must call out Django's per-request file count cap."""
     text = Path("docs/micropub.rst").read_text()
     assert "DATA_UPLOAD_MAX_NUMBER_FILES" in text
+
+
+@pytest.mark.parametrize("page", ["h-card.rst", "tutorial.rst", "webmention.rst", "websub.rst"])
+def test_template_examples_compile(page):
+    """A copied template must load every tag library it uses."""
+    text = (ROOT / "docs" / page).read_text()
+    blocks = re.findall(r"^ *\.\. code(?:-block)?:: (?:django|html)\n\n((?:(?: +[^\n]*|)\n)+)", text, re.M)
+
+    assert blocks
+    for block in blocks:
+        engines["django"].from_string(block)

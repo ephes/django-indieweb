@@ -297,6 +297,11 @@ to your own content model.
    from myapp.models import BlogPost
 
    class BlogPostMicropubHandler(MicropubContentHandler):
+       # This example publishes every post, so the endpoint has to refuse
+       # drafts and private posts.
+       supported_post_statuses = ("published",)
+       supported_visibilities = ("public",)
+
        def create_entry(self, properties, user):
            post = BlogPost.objects.create(
                author=user,
@@ -432,9 +437,9 @@ H-cards allow you to add rich profile information for your users:
    .. code-block:: django
 
       {# templates/home.html #}
-      {% load indieweb_tags %}
+      {% load indieweb_tags webmention_tags %}
 
-      <\!DOCTYPE html>
+      <!DOCTYPE html>
       <html>
       <head>
           <title>{{ user.username }} - Homepage</title>
@@ -446,7 +451,7 @@ H-cards allow you to add rich profile information for your users:
           </header>
 
           <main>
-              <\!-- Your content here -->
+              <!-- Your content here -->
           </main>
       </body>
       </html>

@@ -6,6 +6,12 @@ Changelog
 Unreleased
 ----------
 
+* Declare the supported statuses and visibilities in the handler examples of the
+  README, the start page and the tutorial, which would have published drafts and
+  private posts, and replace the django-cast example, which used model fields
+  that no longer exist. The home page template of the tutorial loads the
+  Webmention tags it uses.
+
 * Read the array notation of every form property in Micropub creates, such as
   ``in-reply-to[]`` and ``syndication[]``. Only some properties accepted it; the
   others were dropped while the request still succeeded.

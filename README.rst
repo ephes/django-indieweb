@@ -80,6 +80,10 @@ Quick Start
     from indieweb.handlers import MicropubContentHandler, MicropubEntry
 
     class MyContentHandler(MicropubContentHandler):
+        # Refuse drafts and private posts until your handler keeps them back.
+        supported_post_statuses = ('published',)
+        supported_visibilities = ('public',)
+
         def create_entry(self, properties, user):
             # Create your content here
             post = MyBlogPost.objects.create(

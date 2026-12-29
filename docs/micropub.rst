@@ -1507,51 +1507,23 @@ Security Considerations
 3. **Validate URLs** for properties like photo and in-reply-to
 4. **Rate limiting** is recommended for production use
 
-Example: Integration with django-cast
--------------------------------------
+Integration with django-cast
+----------------------------
 
-.. code:: python
+django-cast stores posts as Wagtail pages, so ``Post.objects.create()`` cannot
+create one. In ``create_entry()``:
 
-   # cast_micropub.py
-   from indieweb.handlers import MicropubContentHandler, MicropubEntry
-   from cast.models import Post
+* choose the ``Blog`` page and check the user's Wagtail permissions for it, for
+  example with ``blog.permissions_for_user(user).can_publish_subpage()``;
+* build an unsaved ``Post`` with ``live=False`` and a ``body`` that has an
+  ``overview`` block, and add it with ``blog.add_child(instance=post)``;
+* call ``post.save_revision(user=user)`` and publish that revision with
+  ``revision.publish(user=user)``, unless ``post-status`` is ``draft``;
+* return ``MicropubEntry(url=post.get_url(), properties=properties)``.
 
-   class CastMicropubHandler(MicropubContentHandler):
-       def create_entry(self, properties, user):
-           from cast.models import Blog
-
-           # Get user's blog
-           blog = Blog.objects.get(user=user)
-
-           # Create post
-           post = Post.objects.create(
-               blog=blog,
-               author=user,
-               title=properties.get('name', [''])[0],
-               content=properties.get('content', [''])[0],
-               visible=True,
-               published=True
-           )
-
-           # Handle categories
-           categories = properties.get('category', [])
-           for cat_name in categories:
-               category, _ = Category.objects.get_or_create(
-                   blog=blog,
-                   name=cat_name
-               )
-               post.categories.add(category)
-
-           return MicropubEntry(
-               url=post.get_absolute_url(),
-               properties=properties
-           )
-
-Then in settings:
-
-.. code:: python
-
-   INDIEWEB_MICROPUB_HANDLER = 'myproject.cast_micropub.CastMicropubHandler'
+Run these steps in one transaction, and declare
+``supported_post_statuses = ("published", "draft")`` and
+``supported_visibilities = ("public",)``.
 
 Next Steps
 ----------

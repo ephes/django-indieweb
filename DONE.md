@@ -4,6 +4,20 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Correct the Micropub handler examples in the guides
+
+- The examples in the README, the start page and the tutorial name
+  `supported_post_statuses` and `supported_visibilities`, so a copied handler
+  refuses drafts and private posts instead of publishing them.
+- The django-cast example called `Post.objects.create()` with fields that do not
+  exist on its Wagtail pages. A short list of the real steps replaces it.
+- The home page template of the tutorial failed with `TemplateSyntaxError`,
+  because it did not load `webmention_tags`. A test compiles the template
+  examples of the guides.
+- Validation: `sphinx-build -W`, `tests/test_documentation_snippets.py`.
+- Documentation: `README.rst`, `docs/index.rst`, `docs/tutorial.rst` and
+  `docs/micropub.rst`. Changelog: added an Unreleased entry.
+
 ### Stop losing values of Micropub form creates
 
 - `name[]` is read for every property the form create knows, not only for the
