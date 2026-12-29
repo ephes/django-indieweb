@@ -4,6 +4,27 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Fix what a walk through the package in real browsers turned up
+
+- Followed the README and the tutorial word for word in a new project and used
+  consent, tokens, Micropub, media, Webmention display and the admin in Chromium
+  and WebKit at 390 and 1280 px, light and dark.
+- Consent answers failed the CSRF check, because `Referrer-Policy: no-referrer`
+  makes browsers send `Origin: null`. Django's test client sends no `Origin`, so
+  the suite could not notice; the new test submits the form as a browser does.
+- The quick start did not name `django.contrib.sites`, which the package needs.
+  A test now builds a project from the apps that the README, the start page and
+  the tutorial list.
+- Long remote text widened the page, the token table was unreadable on phones,
+  and refused Webmentions and stale revocations gave no reason.
+- `example_project.py` and `client.py` could not complete the flow that the
+  contributor guide describes. A test runs one against the other.
+- Validation: the affected test files, mypy, all hooks and the strict Sphinx
+  build.
+- Documentation: `README.rst`, `CONTRIBUTING.rst`, `docs/index.rst`,
+  `docs/tutorial.rst`, `docs/webmention.rst`, `docs/api.rst` and
+  `docs/development.rst`. Changelog: added Unreleased entries.
+
 ### Update locked dependencies
 
 - Ran `uv lock --upgrade-package soupsieve --upgrade-package urllib3`. Only

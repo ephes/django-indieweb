@@ -233,10 +233,15 @@ binds to ``localhost``/``127.0.0.1`` by default. Its middleware list includes
 Django's ``XFrameOptionsMiddleware`` for clickjacking protection, and its home
 page is rendered from ``examples/templates/example_project/test_page.html``.
 
-You can then test the endpoints at http://localhost:8000/indieweb/
+You can then test the endpoints below http://localhost:8000/indieweb/, for
+example http://localhost:8000/indieweb/tokens/. The login page is
+http://localhost:8000/accounts/login/. A new database gets the site domain
+``localhost:8000``, so the home page accepts Webmentions. Micropub posts stay in
+the memory of the process.
 
 ``client.py`` walks the login, authorization, token and Micropub steps against
-that server (set ``USERNAME``, ``PASSWORD`` and ``BASE_URL``). It never prints
+that server (set ``USERNAME``, ``PASSWORD`` and ``BASE_URL`` with ``env``, see
+``docs/development.rst``). It never prints
 credentials: cookies, the authorization code and the access token stay in
 memory, and the output shows only HTTP status codes, parameter names and short
 SHA-256 fingerprints, so terminal logs and captured output are safe to share.

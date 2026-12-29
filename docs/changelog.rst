@@ -12,6 +12,10 @@ Unreleased
   ``Origin: null``. It now uses ``same-origin``, so other sites still receive no
   ``Referer``.
 
+* Name ``django.contrib.sites``, ``SITE_ID``, the domain of the site and
+  ``LOGIN_URL`` in the quick start and the tutorial. A new project that followed
+  them failed at ``migrate`` with a ``RuntimeError``.
+
 * Keep long names, links and preformatted text of received Webmentions inside
   the page. A single long URL made the whole page scroll sideways. The consent
   page wraps long client addresses, and the token table scrolls on narrow
@@ -25,6 +29,11 @@ Unreleased
   token shows a short text instead of an empty page.
 
 * Name the client in the accessible label of each Revoke button.
+
+* Make ``example_project.py`` match its instructions: the endpoints live below
+  ``/indieweb/``, it has a login page, accepts Webmentions for its own page and
+  keeps Micropub posts in memory. ``client.py`` approves the consent page and
+  works with Django's own login view.
 
 * Update dependencies.
 

@@ -17,6 +17,11 @@ Features
 Quick Start
 ===========
 
+Receiving needs Django's sites framework: ``django.contrib.sites`` in
+``INSTALLED_APPS``, a ``SITE_ID``, and the domain of that site set to your own.
+A new site starts as ``example.com``, and Webmentions for any other domain than
+the configured one are refused.
+
 1. Add the webmention endpoint to your base template:
 
 .. code-block:: django
@@ -1800,7 +1805,10 @@ Common issues and solutions:
 
 **Target URL validation failing**
   - Ensure ``django.contrib.sites`` is configured correctly
-  - Check that the Site domain matches your production domain
+  - Check that the Site domain matches your production domain. While it does not,
+    the endpoint answers ``400`` with ``target is not on this site`` and logs a
+    warning. Restart all server processes after changing the domain, because
+    each of them caches the current site
 
 **Microformats not being parsed**
   - Verify the source page has proper microformats2 markup

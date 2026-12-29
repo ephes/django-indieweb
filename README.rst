@@ -52,12 +52,16 @@ Or with uv::
 Quick Start
 -----------
 
-1. Add "indieweb" to your INSTALLED_APPS setting::
+1. Add "indieweb" and Django's sites framework to your INSTALLED_APPS setting,
+   and choose the current site::
 
     INSTALLED_APPS = [
         ...
+        'django.contrib.sites',
         'indieweb',
     ]
+
+    SITE_ID = 1
 
 2. Include the indieweb URLconf in your project urls.py::
 
@@ -66,6 +70,15 @@ Quick Start
 3. Run migrations::
 
     python manage.py migrate
+
+   Then set the domain of the site to your own, without a scheme, in the admin
+   under *Sites*. It starts as ``example.com``. Incoming Webmentions for any
+   other domain than the configured one are refused. Restart the server after
+   the change, because every process caches the site.
+
+   IndieAuth asks for a logged-in user before it shows its consent page, so
+   your project needs a login page at ``LOGIN_URL``. ``LOGIN_URL = 'admin:login'``
+   uses the login of the Django admin, which only lets staff users in.
 
 4. Visit the IndieWeb endpoints at:
 

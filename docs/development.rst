@@ -37,9 +37,15 @@ Debug authentication helper
 ---------------------------
 
 ``client.py`` walks a local development server's login, IndieAuth and Micropub
-flow using ``BASE_URL``, ``USERNAME`` and ``PASSWORD`` from the environment::
+flow using ``BASE_URL``, ``USERNAME`` and ``PASSWORD`` from the environment.
+It approves the consent page itself. With ``example_project.py`` running and a
+user created by its ``createsuperuser`` command::
 
-    BASE_URL=http://localhost:8000/ USERNAME=synthetic PASSWORD=synthetic uv run python client.py
+    env BASE_URL=http://localhost:8000/ USERNAME=synthetic PASSWORD=synthetic uv run python client.py
+
+Keep the ``env``: ``USERNAME`` is a special variable in zsh, which would pass on
+your own login name instead. The server needs a login page at
+``accounts/login/`` and the endpoints below ``indieweb/``.
 
 Use only a trusted development server and synthetic credentials. ``BASE_URL``
 must be an absolute HTTP(S) URL without userinfo, query, fragment, whitespace

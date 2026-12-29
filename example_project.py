@@ -99,9 +99,11 @@ settings.configure(
     USE_TZ=True,
     SITE_ID=1,
     DEFAULT_AUTO_FIELD="django.db.models.BigAutoField",
-    # IndieWeb settings
-    INDIEWEB_SCHEME="http",
-    INDIEWEB_DOMAIN="localhost:8000",
+    LOGIN_URL="login",
+    LOGIN_REDIRECT_URL="home",
+    LOGOUT_REDIRECT_URL="home",
+    # Keeps Micropub posts in the memory of this process only.
+    INDIEWEB_MICROPUB_HANDLER="indieweb.handlers.InMemoryMicropubHandler",
 )
 
 # Initialize Django before importing app registries/URLs
@@ -111,20 +113,31 @@ django.setup()
 
 # URL configuration
 from django.contrib import admin  # noqa: E402
+from django.contrib.auth.views import LoginView, LogoutView  # noqa: E402
+from django.contrib.sites.models import Site  # noqa: E402
 from django.shortcuts import render  # noqa: E402
 from django.urls import include, path  # noqa: E402
 
 
 def test_page(request):
     """A test page that can receive webmentions."""
-    return render(request, "example_project/test_page.html")
+    # Webmention targets have to be on the configured site, however the page was opened.
+    page_url = f"http://{Site.objects.get_current().domain}/"
+    return render(request, "example_project/test_page.html", {"page_url": page_url})
 
 
 urlpatterns = [
     path("", test_page, name="home"),
     path("admin/", admin.site.urls),
-    path("", include("indieweb.urls")),
+    path("accounts/login/", LoginView.as_view(template_name="admin/login.html"), name="login"),
+    path("accounts/logout/", LogoutView.as_view(), name="logout"),
+    path("indieweb/", include("indieweb.urls")),
 ]
+
+
+def set_site_domain() -> None:
+    """Replace the placeholder of a new database, which would refuse every Webmention."""
+    Site.objects.filter(pk=settings.SITE_ID, domain="example.com").update(domain="localhost:8000")
 
 
 def migrate_if_needed() -> None:
@@ -153,6 +166,7 @@ if __name__ == "__main__":
 
     # Run migrations if needed
     migrate_if_needed()
+    set_site_domain()
 
     print("\n*** DEVELOPMENT-ONLY CONFIGURATION ***")
     print("This example_project.py is for local smoke-testing only.")

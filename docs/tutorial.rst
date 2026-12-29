@@ -26,14 +26,23 @@ Installation
 
       pip install django-indieweb
 
-2. Add ``indieweb`` to your ``INSTALLED_APPS``:
+2. Add ``indieweb`` and Django's sites framework to your ``INSTALLED_APPS``,
+   and choose the current site and the login page:
 
    .. code-block:: python
 
       INSTALLED_APPS = [
           ...
+          'django.contrib.sites',
           'indieweb',
       ]
+
+      SITE_ID = 1
+
+      # IndieAuth asks for a logged-in user. This uses the login of the Django
+      # admin, which only lets staff users in. Name your own login page here if
+      # you have one.
+      LOGIN_URL = 'admin:login'
 
 3. Include the URLs in your project's ``urls.py``:
 
@@ -51,6 +60,11 @@ Installation
    .. code-block:: bash
 
       python manage.py migrate
+
+5. Set the domain of the site to your own, without a scheme, in the admin under
+   *Sites*. It starts as ``example.com``. Incoming Webmentions for any other
+   domain than the configured one are refused. Restart the server after the
+   change, because every process caches the site.
 
 Basic Setup
 -----------

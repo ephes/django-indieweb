@@ -7,20 +7,22 @@
   </head>
   <body>
     <h1>Test Webmention Page</h1>
-    <p>This page can receive webmentions! The endpoint is at /webmention/</p>
+    <p>This page can receive webmentions! The endpoint is at {% url "indieweb:webmention" %}</p>
 
     <h2>Send a test webmention:</h2>
-    <pre>
-curl -X POST http://{{ request.get_host }}/webmention/ \
+    <pre style="overflow-x: auto">
+curl -i http://{{ request.get_host }}{% url "indieweb:webmention" %} \
   -d "source=https://example.com/your-post" \
-  -d "target=http://{{ request.get_host }}/"
+  -d "target={{ page_url }}"
     </pre>
+    <p>The source has to be a public page that links to the target. The
+      <code>Location</code> of the answer shows whether it was verified.</p>
 
     <h2>Webmentions for this page:</h2>
-    <p>Count: {% webmention_count request.build_absolute_uri %}</p>
-    {% show_webmentions request.build_absolute_uri %}
+    <p>Count: {% webmention_count page_url %}</p>
+    {% show_webmentions page_url %}
 
     <hr>
-    <p><a href="/admin/">Django Admin</a> | <a href="/webmention/">Webmention Endpoint</a></p>
+    <p><a href="/admin/">Django Admin</a> | <a href="{% url "indieweb:tokens" %}">Access tokens</a> | <a href="{% url "indieweb:webmention" %}">Webmention Endpoint</a></p>
   </body>
 </html>

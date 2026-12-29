@@ -108,22 +108,25 @@ class Client:
             login_url = urljoin(self.base_url, "accounts/login/")
             r = self._get(login_url)
             print("login page:", r.status_code)
+            if "csrftoken" not in r.cookies:
+                raise ValueError("Debug client found no login form at accounts/login/")
             self._csrftoken = r.cookies["csrftoken"]
         return self._csrftoken
-
-    def get_csrftoken(self, url):
-        r = self._get(url)
-        return r.cookies["csrftoken"]
 
     def login(self):
         login_url = urljoin(self.base_url, "accounts/login/")
         payload = {
+            # Django's login view reads "username", django-allauth reads "login".
+            "username": self.username,
             "login": self.username,
             "password": self.password,
             "csrfmiddlewaretoken": self.csrftoken,
         }
         r = self._post(login_url, payload, navigation=True, headers=dict(Referer=login_url))
         print("login:", r.status_code)
+        # Django changes the CSRF token at login.
+        if "csrftoken" in r.cookies:
+            self._csrftoken = r.cookies["csrftoken"]
         # Login response HTML is intentionally not persisted: writing it to a
         # fixed filesystem path was a debugging hack that would clobber files
         # owned by other users on a shared host. If you need the body for
@@ -132,42 +135,50 @@ class Client:
 
     def logout(self):
         logout_url = urljoin(self.base_url, "accounts/logout/")
-        csrftoken = self.get_csrftoken(logout_url)
-        payload = {"csrfmiddlewaretoken": csrftoken}
+        payload = {"csrfmiddlewaretoken": self.csrftoken}
         r = self._post(logout_url, payload, navigation=True, headers=dict(Referer=logout_url))
         print("logout:", r.status_code)
 
     def get_auth(self):
         url_params = {
-            "me": f"{self.base_url}/jochen/",
-            "client_id": "testclient",
+            "me": self.base_url,
+            "client_id": self.base_url,
             "redirect_uri": self.base_url,
             "state": "1234567890foo",
             "scope": "post",
         }
-        auth_url = "{}?{}".format(urljoin(self.base_url, "indieweb/auth/"), urlencode(url_params))
-        r = self._get(auth_url)
+        auth_url = urljoin(self.base_url, "indieweb/auth/")
+        r = self._get(f"{auth_url}?{urlencode(url_params)}")
         data = parse_qs(urlparse(r.url).query)
+        if "code" not in data:
+            # The server shows the consent page: approve it like its form does.
+            print("consent page:", r.status_code)
+            payload = {**url_params, "action": "approve", "csrfmiddlewaretoken": self.csrftoken}
+            r = self._post(auth_url, payload, navigation=True, headers=dict(Referer=auth_url))
+            data = parse_qs(urlparse(r.headers.get("Location", "")).query)
         # The redirect query carries the authorization code: print names only.
         print("auth redirect:", r.status_code, "params:", sorted(data))
+        if "code" not in data:
+            raise ValueError("Debug client got no authorization code; check the login")
         return data["code"][0]
 
     def post_auth(self, auth_code):
         auth_url = urljoin(self.base_url, "indieweb/auth/")
         payload = {
             "code": auth_code,
-            "client_id": "testclient",
+            "client_id": self.base_url,
             "redirect_uri": self.base_url,
         }
         r = self._post(auth_url, payload)
+        print("auth verification:", r.status_code)
         data = parse_qs(unquote(r.content.decode("utf-8")))
         return data
 
     def get_token(self, auth_code):
         token_url = urljoin(self.base_url, "indieweb/token/")
         payload = {
-            "me": f"{self.base_url}/jochen/",
-            "client_id": "testclient",
+            "me": self.base_url,
+            "client_id": self.base_url,
             "redirect_uri": self.base_url,
             "state": "1234567890foo",
             "scope": "post",
@@ -199,10 +210,10 @@ def main(args):
     token = client.get_token(auth_code)
     print("access token fingerprint:", fingerprint(token))
     client.post_entry(token)
-    # new client to test auth verification without login
+    # The token exchange used up the first code. Verify a second one without a login.
+    auth_code = client.get_auth()
     print("logout..")
     client.logout()
-    # client = Client(base_url, username, password)
     data = client.post_auth(auth_code)
     print("auth verification params:", sorted(data))
 
