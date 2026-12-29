@@ -4,6 +4,14 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Update locked dependencies
+
+- Ran `uv lock --upgrade-package soupsieve --upgrade-package urllib3`. Only
+  soupsieve (4.1 to 4.1.6) and urllib3 (2.8.0 to 2.8.1) changed.
+- Validation: `uv lock --check`, the whole pytest suite, mypy, all hooks and the
+  strict Sphinx build.
+- Documentation: no guide needed a change. Changelog: added an Unreleased entry.
+
 ### Make the test suite faster and independent of host load
 
 - `tests/settings.py` uses Django's MD5 password hasher. The default PBKDF2

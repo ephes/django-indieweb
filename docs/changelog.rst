@@ -6,6 +6,8 @@ Changelog
 Unreleased
 ----------
 
+* Update dependencies.
+
 * Lock sqlparse 0.6.1 for development, which fixes one published advisory of
   medium severity. Runtime dependencies are unchanged.
 
