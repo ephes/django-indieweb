@@ -1,14 +1,16 @@
 """Synthetic command ingress: refuse incomplete/oversized HTML before parsing."""
 
 import os
-import time
+import select
 from io import StringIO
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 from django.core.management import call_command
 from django.core.management.base import CommandError
 
+from indieweb import senders
 from indieweb.management.commands import send_webmentions as command
 
 
@@ -126,7 +128,19 @@ def test_trickle_past_source_deadline_never_reaches_parser(settings, monkeypatch
 
 
 def test_stalled_pipe_uses_remaining_deadline(settings, monkeypatch, sender):
-    settings.INDIEWEB_WEBMENTION_SOURCE_TOTAL_TIMEOUT_SECONDS = 1
+    settings.INDIEWEB_WEBMENTION_SOURCE_TOTAL_TIMEOUT_SECONDS = 3
+    waits = []
+
+    def wait_for_input(readers, writers, errors, timeout):
+        """Ask the real pipe, but let its silence pass on the test clock."""
+        ready = select.select(readers, writers, errors, 0)
+        waits.append(timeout)
+        return ready
+
+    clock = SimpleNamespace(monotonic=lambda: 100 + sum(waits))
+    monkeypatch.setattr(command, "time", clock)
+    monkeypatch.setattr(senders, "time", clock)
+    monkeypatch.setattr(command, "select", SimpleNamespace(select=wait_for_input))
     read_fd, write_fd = os.pipe()
     try:
         with os.fdopen(read_fd, encoding="utf-8") as stream:
@@ -134,10 +148,9 @@ def test_stalled_pipe_uses_remaining_deadline(settings, monkeypatch, sender):
             # Safety oracle: an implementation must wait with a deadline before reading.
             original_read = stream.read
             stream.read = Mock(side_effect=AssertionError("blocking text read"))
-            started = time.monotonic()
             with pytest.raises(CommandError, match="Source deadline exceeded"):
                 call_command("send_webmentions", "https://source.example/post", content="-", stdout=StringIO())
-            assert time.monotonic() - started < 5
+            assert waits == [1, 1, 1]
             stream.read = original_read
     finally:
         os.close(write_fd)

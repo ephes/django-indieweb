@@ -4,6 +4,26 @@ Completed backlog items move here from `BACKLOG.md`. Keep entries concise, but i
 
 ## 2026-12-29
 
+### Make the test suite faster and independent of host load
+
+- `tests/settings.py` uses Django's MD5 password hasher. The default PBKDF2
+  hasher took about 0.14 s of CPU time per test user and most of a whole run.
+- Four tests failed on a slowed-down host (macOS background band), because a
+  child process had to start or finish within a fixed time: both h-card worker
+  refusals, the memory limit and the slot that outlives its parent. They now
+  wait for the child's marker, and `tests/conftest.py` keeps the wall-clock
+  limits of the parse worker out of reach of tests that check something else.
+- Other checks of elapsed time compare CPU time or use a clock the test moves:
+  expensive sources, the shared parse capacity and the stalled pipe. The token
+  lifetime tests compare with the time just before and after the request.
+- No test was removed, skipped or relaxed, and no product code changed. One new
+  case covers the default slot wait of one second.
+- Validation: the whole pytest suite, the storage lane on file SQLite, the
+  changed tests five times in a row and the load-sensitive ones once in the
+  background band of a busy host.
+- Documentation: `docs/development.rst` and `AGENT_LEARNINGS.md`. Changelog: no
+  entry, because only tests changed.
+
 ### Lock patched sqlparse for development
 
 - Ran `uv lock --upgrade-package sqlparse`. Only sqlparse changed, from 0.6.0 to

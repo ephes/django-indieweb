@@ -1,6 +1,9 @@
 """HTML profile parsing uses the shared bounded child, never the application parser."""
 
+import subprocess
 import sys
+import time
+from contextlib import suppress
 
 import pytest
 from django.contrib.auth import get_user_model
@@ -15,6 +18,33 @@ from indieweb.models import Profile
 def parse_worker():
     """Exercise the real child boundary instead of the suite's inline fixture."""
     pytest.importorskip("fcntl")
+
+
+def expire_once_started(monkeypatch, marker):
+    """Expire the wall-clock limit once the child has started parsing, however long its start takes.
+
+    The timeout and the kill that follows are real. Returns the time budgets the caller asked for.
+    """
+    real_popen = subprocess.Popen
+    budgets = []
+
+    def popen(*args, **kwargs):
+        process = real_popen(*args, **kwargs)
+
+        def communicate_until_started(input, timeout):
+            budgets.append(timeout)
+            deadline = time.monotonic() + timeout
+            with suppress(BrokenPipeError), process.stdin:
+                process.stdin.write(input)
+            while not marker.exists() and process.poll() is None and time.monotonic() < deadline:
+                time.sleep(0.01)
+            process.wait(timeout=0.02)
+
+        process.communicate = communicate_until_started
+        return process
+
+    monkeypatch.setattr(parse_isolation.subprocess, "Popen", popen)
+    return budgets
 
 
 @pytest.mark.django_db
@@ -42,7 +72,7 @@ raise SystemExit(worker.main(sys.argv[3:]))
         "_worker_command",
         lambda limits: [sys.executable, "-c", script, str(marker), mode, *real_command(limits)[3:]],
     )
-    settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS = 1
+    budgets = expire_once_started(monkeypatch, marker) if mode == "hang" else None
     settings.INDIEWEB_WEBMENTION_PARSE_MAX_RESULT_BYTES = 4096
     monkeypatch.setattr(
         webmention_parse_worker.mf2py, "parse", lambda **kwargs: pytest.fail("application parsed HTML")
@@ -52,6 +82,10 @@ raise SystemExit(worker.main(sys.argv[3:]))
         profile.save()
     assert caught.value.code == "invalid_h_card"
     assert marker.exists(), "the synthetic expensive parser must run in the child"
+    if budgets is not None:
+        (budget,) = budgets
+        # The configured wall-clock limit bounds the child.
+        assert 0 < budget <= settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS
     assert "synthetic-private-html" not in str(caught.value) + caplog.text
     profile.refresh_from_db()
     assert profile.h_card == {"name": ["Before"]}

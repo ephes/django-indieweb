@@ -546,26 +546,28 @@ def test_auth_code_timeout_multi_day(client, auth, token_endpoint_url, token_pay
 def test_token_response_advertises_configured_lifetime(client, settings, token_endpoint_url, token_payload):
     """Token response expires_in should reflect the configured token lifetime."""
     settings.INDIEWEB_TOKEN_EXPIRES_IN = 3600
+    before = timezone.now()
     response = client.post(token_endpoint_url, data=token_payload)
+    round_trip = timezone.now() - before
     assert response.status_code == 201
     data = parse_qs(unquote(response.content.decode("utf-8")))
     expires_in = int(data["expires_in"][0])
-    # Allow tiny clock drift in the round trip.
-    assert 3590 <= expires_in <= 3600
+    # Only the time the request itself took may be missing, rounded down to whole seconds.
+    assert timedelta(seconds=3599) - round_trip < timedelta(seconds=expires_in) <= timedelta(seconds=3600)
 
 
 @pytest.mark.django_db
 def test_token_row_gets_expires_at(client, settings, token_endpoint_url, token_payload):
     """Token rows must persist an expires_at consistent with the configured lifetime."""
     settings.INDIEWEB_TOKEN_EXPIRES_IN = 3600
+    before = timezone.now()
     response = client.post(token_endpoint_url, data=token_payload)
+    after = timezone.now()
     assert response.status_code == 201
     data = parse_qs(unquote(response.content.decode("utf-8")))
     token = models.Token.get_for_raw_key(data["access_token"][0])
     assert token.expires_at is not None
-    delta = token.expires_at - timezone.now()
-    # Allow tiny clock drift in the round trip.
-    assert timedelta(seconds=3590) <= delta <= timedelta(seconds=3600)
+    assert before <= token.expires_at - timedelta(seconds=3600) <= after
 
 
 @pytest.mark.django_db
@@ -1059,12 +1061,13 @@ def test_token_reissue_resets_expires_at(client, settings, token_endpoint_url, t
         scope=token_payload["scope"],
         expires_at=timezone.now() + timedelta(seconds=5),
     )
+    before = timezone.now()
     response = client.post(token_endpoint_url, data=token_payload)
+    after = timezone.now()
     assert response.status_code == 200
     stale.refresh_from_db()
     assert stale.expires_at is not None
-    delta = stale.expires_at - timezone.now()
-    assert delta >= timedelta(seconds=3590)
+    assert before <= stale.expires_at - timedelta(seconds=3600) <= after
 
 
 @pytest.mark.django_db

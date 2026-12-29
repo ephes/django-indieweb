@@ -3,6 +3,7 @@
 import io
 import json
 import logging
+import os
 import subprocess
 import sys
 import tempfile
@@ -38,7 +39,6 @@ LONG_BASE = '<base href="https://example.com/' + "b" * 3000 + '/">'
 SMALL_LIMITS = {
     "INDIEWEB_WEBMENTION_PARSE_MEMORY_BYTES": 128 * MIB,
     "INDIEWEB_WEBMENTION_PARSE_CPU_SECONDS": 1,
-    "INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS": 10,
     "INDIEWEB_WEBMENTION_PARSE_MAX_RESULT_BYTES": 200_000,
 }
 
@@ -101,6 +101,14 @@ def assert_nothing_stored(webmention):
     assert (webmention.content, webmention.content_html, webmention.author_name) == ("", "", "")
     assert not WebmentionSourceSnapshot.objects.filter(webmention=webmention).exists()
     assert not WebmentionNestedResponse.objects.filter(webmention=webmention).exists()
+
+
+def cpu_seconds():
+    """Return the CPU time of this process and its finished children.
+
+    Unlike elapsed time it does not grow while a busy host makes them wait.
+    """
+    return sum(os.times()[:4])
 
 
 def worker_command_running(code):
@@ -234,12 +242,12 @@ def test_large_ordinary_article_fits_the_default_limits():
 @pytest.mark.parametrize("html", EXPENSIVE_SOURCES.values(), ids=EXPENSIVE_SOURCES.keys())
 def test_expensive_source_is_rejected_within_the_limits_and_nothing_is_stored(html, caplog):
     assert len(html) < MIB
-    started = time.monotonic()
+    started = cpu_seconds()
 
     with override_settings(**SMALL_LIMITS):
         webmention = processor_serving(html).process_webmention(SOURCE_URL, TARGET_URL)
 
-    assert time.monotonic() - started < SMALL_LIMITS["INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS"] + 5
+    assert cpu_seconds() - started < 10
     assert_nothing_stored(webmention)
     assert "source too expensive to process" in caplog.text
 
@@ -278,13 +286,14 @@ def test_cpu_time_limit_ends_the_analysis():
 
 def test_wall_clock_limit_ends_the_analysis():
     limits = {**SMALL_LIMITS, "INDIEWEB_WEBMENTION_PARSE_CPU_SECONDS": 20, "INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS": 1}
-    started = time.monotonic()
+    started = cpu_seconds()
 
     with override_settings(**limits), pytest.raises(WebmentionSourceRejected) as rejected:
         parse_isolation.analyze_source(EXPENSIVE_SOURCES["deep nesting"], SOURCE_URL, TARGET_URL)
 
     assert rejected.value.reason == "wall-clock limit"
-    assert time.monotonic() - started < 5
+    # Without the limit this document needs more CPU time than this.
+    assert cpu_seconds() - started < 5
 
 
 @pytest.mark.parametrize("delay", ["launch", "wait_budget", "decode"])
@@ -769,7 +778,8 @@ def test_peak_resident_bytes_uses_the_platform_unit(monkeypatch):
 # --- settings ---------------------------------------------------------------
 
 
-def test_default_limits():
+def test_default_limits(settings):
+    del settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS
     assert parse_isolation.parse_limits() == parse_isolation.ParseLimits(
         memory_bytes=512 * MIB,
         cpu_seconds=20,
@@ -849,18 +859,22 @@ def test_links_in_nested_non_rendered_containers_do_not_verify():
 @pytest.mark.django_db
 def test_quadratic_link_document_is_answered_quickly():
     html = "<div>" * 30_000 + '<a href="https://other.example/">' * 30_000
-    started = time.monotonic()
+    started = cpu_seconds()
 
     webmention = processor_serving(html).process_webmention(SOURCE_URL, TARGET_URL)
 
-    assert time.monotonic() - started < 20
+    assert cpu_seconds() - started < 20
     assert_nothing_stored(webmention)
 
 
-def test_parse_capacity_is_shared_with_other_processes(settings, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("configured", "waited"), [(0.05, 0.05), (None, 1)], ids=["configured", "default"])
+def test_parse_capacity_is_shared_with_other_processes(settings, tmp_path, monkeypatch, configured, waited):
     settings.INDIEWEB_WEBMENTION_PARSE_LOCK_DIR = str(tmp_path)
     settings.INDIEWEB_WEBMENTION_PARSE_MAX_CONCURRENT = 1
-    settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS = 0.05
+    if configured is None:
+        del settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS
+    else:
+        settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS = configured
     code = (
         "import fcntl, os, sys; "
         "f = os.fdopen(os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600), 'w'); "
@@ -873,12 +887,20 @@ def test_parse_capacity_is_shared_with_other_processes(settings, tmp_path, monke
     try:
         assert holder.stdout.readline().strip() == b"locked"
         monkeypatch.setattr(parse_isolation, "_worker_command", worker_command_running("print('{}')"))
-        started = time.monotonic()
+        # Only waiting for a slot moves this clock, so the wait can be checked exactly.
+        now = 0.0
+
+        def wait(seconds):
+            nonlocal now
+            assert seconds > 0
+            now += seconds
+
+        monkeypatch.setattr(parse_isolation, "time", SimpleNamespace(monotonic=lambda: now, sleep=wait))
         with pytest.raises(WebmentionParseCapacityError):
             parse_isolation.run_parse_worker({})
-        assert time.monotonic() - started < 1
+        assert now == pytest.approx(waited)
     finally:
-        holder.communicate(timeout=2)
+        holder.communicate()
     assert parse_isolation.run_parse_worker({}) == {}
 
 
@@ -886,7 +908,9 @@ def test_parse_capacity_is_shared_with_other_processes(settings, tmp_path, monke
 def test_parse_capacity_released_after_worker_failure(settings, tmp_path, monkeypatch, outcome):
     settings.INDIEWEB_WEBMENTION_PARSE_LOCK_DIR = str(tmp_path)
     settings.INDIEWEB_WEBMENTION_PARSE_MAX_CONCURRENT = 1
-    settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS = 0.05 if outcome == "timeout" else 2
+    patient = settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS
+    if outcome == "timeout":
+        settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS = 0.05
     code = {
         "timeout": "import time; time.sleep(10)",
         "error": "raise RuntimeError('failed')",
@@ -903,7 +927,7 @@ def test_parse_capacity_released_after_worker_failure(settings, tmp_path, monkey
             "kill": "killed, CPU time or memory limit",
         }[outcome]
     )
-    settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS = 2
+    settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS = patient
     monkeypatch.setattr(parse_isolation, "_worker_command", worker_command_running("print('{}')"))
     assert parse_isolation.run_parse_worker({}) == {}
 

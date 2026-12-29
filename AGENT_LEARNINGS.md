@@ -35,6 +35,10 @@ dump.
   collector around such callbacks (`collector_paused` in
   `tests/test_webmention_count_collations.py`), and avoid reference cycles that
   keep tracebacks or connections alive.
+- A clock that a test moves itself must be advanced step by step
+  (`now += seconds`). Adding the sum of all waits to a start value can stay just
+  below a deadline because of rounding, and the code under test then loops
+  forever.
 - Keep host-owned protocol boundaries explicit. Optional integrations and
   examples such as Webmention.io display/import, Microsub or reader behavior,
   WebSub delivery processing, static-site storage, media indexes, and

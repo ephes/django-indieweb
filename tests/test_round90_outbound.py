@@ -181,7 +181,9 @@ def test_parallel_historical_resends_reserve_before_http(monkeypatch, concurrent
         from concurrent.futures import FIRST_COMPLETED, wait
 
         try:
-            done, _ = wait(futures, timeout=3, return_when=FIRST_COMPLETED)
+            # Needs no timeout of its own: the owner gives up after ten seconds
+            # and then fails the checks below.
+            done, _ = wait(futures, return_when=FIRST_COMPLETED)
             assert len(done) == 1
             assert next(iter(done)).result()[0]["skip_reason"] in {"claimed", "history_changed"}
         finally:

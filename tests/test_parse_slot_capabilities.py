@@ -21,20 +21,19 @@ def parse_worker():
         pytest.skip("parse admission requires no-follow descriptor support")
 
 
-def wait_until(predicate, *, timeout=10):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if predicate():
-            return
+def wait_for_start(ready, process):
+    """Wait for the marker as long as ``process`` lives, however long a busy host takes to start it."""
+    while not ready.exists():
+        if process.poll() is not None:
+            pytest.fail("synthetic process ended before its checkpoint")
         time.sleep(0.01)
-    pytest.fail("synthetic process did not reach its checkpoint")
 
 
 WORKER = """
 import os, pathlib, sys, time
 ready, release, finished = map(pathlib.Path, sys.argv[1:])
 ready.write_text(str(os.getpid()))
-deadline = time.monotonic() + 20
+deadline = time.monotonic() + 40
 while not release.exists() and time.monotonic() < deadline:
     time.sleep(0.01)
 finished.touch()
@@ -48,7 +47,7 @@ settings.configure(
     SECRET_KEY='synthetic-parent-death',
     INDIEWEB_WEBMENTION_PARSE_LOCK_DIR=sys.argv[1],
     INDIEWEB_WEBMENTION_PARSE_MAX_CONCURRENT=1,
-    INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS=25,
+    INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS=90,
     INDIEWEB_WEBMENTION_PARSE_REQUIRE_OS_LIMITS=False,
 )
 from indieweb import parse_isolation
@@ -63,6 +62,7 @@ def test_slot_survives_death_of_spawning_parent(settings, tmp_path, monkeypatch)
     ready, release, finished = (tmp_path / name for name in ("ready", "release", "finished"))
     settings.INDIEWEB_WEBMENTION_PARSE_LOCK_DIR = str(directory)
     settings.INDIEWEB_WEBMENTION_PARSE_MAX_CONCURRENT = 1
+    patient = settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS
     settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS = 0.05
     monkeypatch.setattr(parse_isolation, "_worker_command", lambda limits: [sys.executable, "-c", "print('{}')"])
     parent = subprocess.Popen(
@@ -72,10 +72,10 @@ def test_slot_survives_death_of_spawning_parent(settings, tmp_path, monkeypatch)
         stderr=subprocess.PIPE,
     )
     try:
-        wait_until(ready.exists)
+        wait_for_start(ready, parent)
         assert parent.poll() is None
         parent.kill()
-        parent.communicate(timeout=5)  # Reap the actual spawning parent.
+        parent.wait()  # Reap the actual spawning parent.
         assert not finished.exists()
         # This process is the third contender; only the orphan worker owns the
         # inherited descriptor now. No elapsed-time assumption proves the lock.
@@ -85,20 +85,13 @@ def test_slot_survives_death_of_spawning_parent(settings, tmp_path, monkeypatch)
         release.touch()
         if parent.poll() is None:
             parent.kill()
-        parent.communicate(timeout=5)
+        parent.communicate()
         if ready.exists():
-            wait_until(finished.exists)
-
-            # Waiting for slot release proves the bounded orphan has exited its
-            # descriptor lifetime; the OS reaps it after its parent was killed.
-            def released():
-                try:
-                    with parse_isolation._parse_slot():
-                        return True
-                except WebmentionParseCapacityError:
-                    return False
-
-            wait_until(released)
+            # Getting the slot proves the bounded orphan has exited its descriptor
+            # lifetime; the OS reaps it after its parent was killed.
+            settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS = patient
+            with parse_isolation._parse_slot():
+                assert finished.exists()
     assert parse_isolation.run_parse_worker({}) == {}
 
 

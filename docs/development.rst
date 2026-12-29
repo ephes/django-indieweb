@@ -92,6 +92,16 @@ database access. A few older ``django.test.TestCase`` files remain; do not mix
 pytest parametrization into those classes. Convert them in focused maintenance
 slices rather than during unrelated feature work.
 
+``tests/settings.py`` uses Django's MD5 password hasher, because the default one
+is slow on purpose and used to take most of the time of a whole run.
+
+Tests must not fail because the host is busy. Do not compare elapsed time with a
+bound. Move a clock the test controls, wait for an event such as a file the
+child process writes, or, when the cost itself matters, compare CPU time
+(``cpu_seconds()`` in ``tests/test_webmention_parse_isolation.py``). ``tests/conftest.py``
+raises the wall-clock limits of the parse worker, so that only the tests of
+these limits, which set their own values, run into them.
+
 To generate an HTML coverage report::
 
     uv run pytest --cov-report=html

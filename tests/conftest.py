@@ -50,6 +50,17 @@ def private_parse_slots(settings, parse_lock_dir):
     settings.INDIEWEB_WEBMENTION_PARSE_LOCK_DIR = parse_lock_dir
 
 
+@pytest.fixture(autouse=True)
+def patient_parse_worker(settings):
+    """Keep a busy host from ending or refusing parse workers.
+
+    Starting a child can take many seconds there. Tests of these two time
+    limits set their own values.
+    """
+    settings.INDIEWEB_WEBMENTION_PARSE_WALL_SECONDS = 300
+    settings.INDIEWEB_WEBMENTION_PARSE_SLOT_WAIT_SECONDS = 60
+
+
 @pytest.fixture
 def concurrent_database():
     """Shared-cache SQLite cannot wait for locks; required lanes must not skip."""
